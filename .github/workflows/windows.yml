@@ -191,7 +191,7 @@ jobs:
   # macOS (Apple silicon): "Relios Mirror.app", zipped (paketle-mac.sh builds SDL2, SDL2_ttf and FFmpeg from fixed
   # commits, puts every library into the app and checks it with Homebrew out of reach).
   build-macos:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -257,7 +257,7 @@ jobs:
             echo
             echo "- **ReliosMirror.exe**: program (tek dosya). Indirip calistirin."
             echo "- **ReliosMirror-klasor.zip**: ayni program, klasor halinde (butun DLL'leriyle)."
-            if [ -f out/ReliosMirror-mac.zip ]; then echo "- **ReliosMirror-mac.zip**: Mac (Apple cipli, macOS 14 ve sonrasi) icin Relios Mirror.app. Acin, Uygulamalar klasorune surukleyin (ilk acilis: BENIOKU.txt)."; fi
+            if [ -f out/ReliosMirror-mac.zip ]; then echo "- **ReliosMirror-mac.zip**: Mac (Apple cipli, macOS 15 ve sonrasi) icin Relios Mirror.app. Acin, Uygulamalar klasorune surukleyin (ilk acilis: BENIOKU.txt)."; fi
             echo "- **Relios-Mirror-kaynak-kod.zip**: bu surumun kaynak kodu (BENIOKU.txt ve GELISTIRME.txt icinde)."
             echo "- **softcam-d1acde4-kaynak.zip**: sanal kameranin kaynagi (softcam, MIT)."
             echo "- **libusb-win32-src-1.2.6.0.zip**: kablolu yansitmanin USB surucusunun kaynagi (libusb-win32; LGPL / GPL)."
