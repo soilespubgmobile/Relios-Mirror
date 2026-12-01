@@ -22,7 +22,7 @@ WORK=$ROOT/build-mac
 DEPS=$WORK/deps
 OUT=$ROOT/dist-mac
 APP="$OUT/Relios Mirror.app"
-export MACOSX_DEPLOYMENT_TARGET=15.0 # (Homebrew's libraries on the build machine are made for macOS 15 too)
+export MACOSX_DEPLOYMENT_TARGET=14.0 # (Homebrew's libraries on the build machine are made for macOS 14 too)
 JOBS=$(sysctl -n hw.ncpu)
 BREW=$(brew --prefix)
 
