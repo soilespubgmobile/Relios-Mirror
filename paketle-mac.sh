@@ -149,6 +149,19 @@ plutil -lint "$APP/Contents/Info.plist"
 dylibbundler -of -b -cd -x "$APP/Contents/MacOS/ReliosMirror" -x "$APP/Contents/MacOS/relios-airplay-receiver" \
 	-d "$APP/Contents/Frameworks/" -p @executable_path/../Frameworks/ -s "$DEPS/lib" >/dev/null
 
+# (the build left run paths to its own folders in the programs: they would point outside the app)
+for f in "$APP/Contents/MacOS/"* "$APP/Contents/Frameworks/"*; do
+	otool -l "$f" | awk '/cmd LC_RPATH/{r=1} r && /path /{print $2; r=0}' | while read -r rp; do
+		case "$rp" in
+		/*) install_name_tool -delete_rpath "$rp" "$f" ;;
+		esac
+	done
+done
+# (the programs look for their libraries in the app's Frameworks folder)
+for f in "$APP/Contents/MacOS/ReliosMirror" "$APP/Contents/MacOS/relios-airplay-receiver"; do
+	otool -l "$f" | grep -q "path @executable_path/../Frameworks" || install_name_tool -add_rpath @executable_path/../Frameworks/ "$f"
+done
+
 step "Checks: nothing points outside the app"
 bad=0
 for f in "$APP/Contents/MacOS/"* "$APP/Contents/Frameworks/"*; do
