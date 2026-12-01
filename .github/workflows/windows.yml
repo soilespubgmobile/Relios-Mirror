@@ -188,6 +188,28 @@ jobs:
           path: dist/ortam
           if-no-files-found: warn
 
+  # The program's non-Windows code (what the Mac build shares) compiled and started on Linux, and every check that
+  # needs no iPad (tests/run_checks.sh): quick, and Linux machines are never short.
+  check-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Tools and libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build pkg-config libssl-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core \
+            libavcodec-dev libavformat-dev libswscale-dev libavutil-dev valgrind python3-cryptography
+      - name: The program (non-Windows code), -Werror on its own files
+        run: |
+          cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Werror=implicit-function-declaration -Werror=return-type"
+          cmake --build build-linux
+          build-linux/bin/ReliosMirror --selftest
+      - name: The checks without an iPad
+        run: sh tests/run_checks.sh quick
+
   # macOS (Apple silicon): "Relios Mirror.app", zipped (paketle-mac.sh builds SDL2, SDL2_ttf and FFmpeg from fixed
   # commits, puts every library into the app and checks it with Homebrew out of reach).
   build-macos:
