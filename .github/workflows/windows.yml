@@ -191,7 +191,7 @@ jobs:
   # macOS (Apple silicon): "Relios Mirror.app", zipped (paketle-mac.sh builds SDL2, SDL2_ttf and FFmpeg from fixed
   # commits, puts every library into the app and checks it with Homebrew out of reach).
   build-macos:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -15,6 +15,24 @@ KULLANIM
 5. İlk seferde pencerede 4 haneli kod çıkar; cihaza girin. Sonraki bağlanmalarda kod sorulmaz.
 
 
+MAC (Apple çipli; macOS 15 ve sonrası)
+1. ReliosMirror-mac.zip'i açın, "Relios Mirror"ı Uygulamalar (Applications) klasörüne sürükleyin.
+2. İlk açılış: program Apple geliştirici hesabıyla imzalı olmadığı için macOS önce açmaz. Bir kez:
+   Sistem Ayarları > Gizlilik ve Güvenlik > aşağıda "Relios Mirror" için "Yine de Aç". (Ya da Terminal'de:
+   xattr -dr com.apple.quarantine "/Applications/Relios Mirror.app")
+3. macOS "yerel ağdaki aygıtları bulmak" için izin sorarsa "İzin Ver" deyin; güvenlik duvarı açıksa alıcının
+   bağlantı kabul etmesine de izin verin. İzin verilmezse iPad bağlanamaz (sonradan: Sistem Ayarları >
+   Gizlilik ve Güvenlik > Yerel Ağ > Relios Mirror).
+4. iPad ile Mac aynı ağda olsun. iPad'de Denetim Merkezi > Ekran Yansıtma > "Relios Mirror".
+   (Listede Mac'in kendi adı da görünebilir: o, macOS'un kendi AirPlay Alıcısıdır. Relios Mirror ondan ayrı
+   portları kullanır; ikisi çakışmaz.)
+Mac'te olanlar: pencere, görüntü ve ses, kayıt (Apple'ın donanım kodlayıcısı ya da işlemci), ekran görüntüsü,
+eşleştirme, bütün tuşlar. Mac'te henüz olmayanlar: kablolu (USB) yansıtma, programın kendi sanal kamerası,
+Sıkı Koruma, Mac ile başlatma. Sanal kamera için: OBS'te Relios Mirror penceresini "Pencere Yakalama" ile alın
+ve OBS'in "Sanal Kamerayı Başlat" düğmesine basın (OBS'in kamerası her uygulamada görünür).
+Ayarlar ve log.txt: ~/Library/Application Support/ReliosMirror. Kayıtlar: Filmler (Movies) > ReliosMirror.
+
+
 ÇUBUK, AYARLAR VE TUŞLAR
 Fareyi pencerenin üstünde oynatınca altta çubuk çıkar (kısa süre sonra gizlenir; yayında görünmez):
 Kayıt, Ekran Görüntüsü, ses - / +, Sessiz, Tam Ekran, Ayarlar.
