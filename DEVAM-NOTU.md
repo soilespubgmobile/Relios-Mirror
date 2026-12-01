@@ -4,6 +4,26 @@ Bu not, kablolu yansıtma üzerinde çalışan bir sonraki oturum içindir (insa
 `GELISTIRME.txt`'nin "bilinen sorunlar" bölümünde, 1.3.0 → 1.3.6 maddelerinde. Kod: `viewer/usbqt.c` (USB tarafı),
 `viewer/qtproto.c` (protokol), `viewer/usbdriver.c` (sürücü kurucusu).
 
+## Mac sürümü (1 Aralık 2026, `mac` dalı)
+
+- Kullanıcının isteği: Relios Mirror'ın temel işlevi (ağ üzerinden yansıtma, pencere, ses, kayıt) Apple çipli Mac'te
+  (M4 Pro) "kapsamlı, sorunsuz" çalışsın. Sanal kamera: kendi kameramız Apple'ın ücretli geliştirici hesabı ister
+  (sistem uzantısı izni); kullanıcı OBS'in sanal kamerasını kullanmayı seçti (program notunda yazıyor).
+- Yapılanlar: `receiver/uxplay/lib/dnssd_bonjour.c` (macOS'ta Mac'in kendi Bonjour'u; gömülü mdnsd Mac'in host
+  adına cevap verirdi), Mac'te portlar TCP 47000/47100, UDP 46000/46001/47011 (macOS'un AirPlay Alıcısı 7000/5000'de);
+  `viewer/main.c`'de `__APPLE__` dalları (ayar klasörü ~/Library/Application Support/ReliosMirror, kayıtlar
+  ~/Movies/ReliosMirror, VideoToolbox çözme, h264_videotoolbox kayıt, macOS yazı tipleri, klasör aç/seç, alıcının
+  yolu Contents/MacOS'tan, Windows'a özel ayarlar gizli, `--selftest`); `paketle-mac.sh` (SDL2 2.32.10, SDL2_ttf 2.24.0,
+  FFmpeg 9.0.2 sabit commit'lerden; bütün kitaplıklar .app içinde; Homebrew gizlenince kendi sınaması + alıcının
+  Bonjour'da görünmesi ve 47000'i dinlemesi sınanır; ad hoc imza); workflow'da `build-macos` (macos-15) ve
+  `check-linux` (Windows dışı kod derlenir, selftest, tests/run_checks.sh).
+- Durum: `check-linux` ve Windows derlemesi geçti. `build-macos` GitHub'ın Apple çipli makine kapasitesi yüzünden
+  defalarca makine bulamadan iptal oldu ("not acquired by Runner"); macos-14 artık desteklenmiyor. Mac derlemesi
+  henüz hiç çalışmadı: ilk çalışmada hata çıkarsa düzeltilecek. Başarılı olunca kullanıcı M4 Pro'da dener; sonra
+  `main`'e alınır ve sürüm yükseltilir (1.4.0 önerisi).
+- Bilinmeyen: kullanıcının macOS sürümü (soruldu). Şu an macOS 15+ için derleniyor (MACOSX_DEPLOYMENT_TARGET).
+- Depo gizli: Mac dakikaları ücretsiz kotadan 10 kat düşer; Mac işini yalnızca gerektiğinde çalıştırmak düşünülmeli.
+
 ## Kısa durum
 
 - **Wi-Fi / ağ üzerinden yansıtma (AirPlay) çalışıyor.** Kablolu yansıtma gerçek cihazda hâlâ çalışmıyor.
