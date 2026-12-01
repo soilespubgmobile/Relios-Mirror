@@ -188,6 +188,24 @@ jobs:
           path: dist/ortam
           if-no-files-found: warn
 
+  # macOS (Apple silicon): "Relios Mirror.app", zipped (paketle-mac.sh builds SDL2, SDL2_ttf and FFmpeg from fixed
+  # commits, puts every library into the app and checks it with Homebrew out of reach).
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Tools and libraries (Homebrew)
+        run: brew install ninja pkgconf dylibbundler x264 freetype libpng openssl@3
+      - name: Build and pack
+        run: bash paketle-mac.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ReliosMirror-mac
+          path: dist-mac/ReliosMirror-mac.zip
+
   # The files of the build are kept as a DRAFT release (the repository's Releases page): only the owner of the
   # repository sees a draft until it is published, and it does not expire as the build's artifacts do.
   #  - a push to main: the draft of the version in viewer/version.h is made, or refreshed with this build
@@ -196,8 +214,9 @@ jobs:
   # The one job that may write to the repository. It builds nothing and runs nothing that was downloaded or
   # built: it only passes the build's files on.
   release:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # (the Windows files are released even if the Mac build failed; the Mac zip is added when it is there)
+    if: always() && needs.build.result == 'success' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -231,12 +250,14 @@ jobs:
           if [ -d parts/ReliosMirror-sanal-kamera-kaynak ]; then cp parts/ReliosMirror-sanal-kamera-kaynak/*.zip out/; fi
           if [ -d parts/ReliosMirror-usb-surucu-kaynak ]; then cp parts/ReliosMirror-usb-surucu-kaynak/*.zip out/ || true; fi
           if [ -d parts/ReliosMirror-derleme-ortami ]; then cp parts/ReliosMirror-derleme-ortami/*.txt out/; fi
+          if [ -f parts/ReliosMirror-mac/ReliosMirror-mac.zip ]; then cp parts/ReliosMirror-mac/ReliosMirror-mac.zip out/; fi
           (cd out && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt . && cat SHA256SUMS.txt)
           {
             echo "Relios Mirror $version (commit ${GITHUB_SHA:0:7})"
             echo
             echo "- **ReliosMirror.exe**: program (tek dosya). Indirip calistirin."
             echo "- **ReliosMirror-klasor.zip**: ayni program, klasor halinde (butun DLL'leriyle)."
+            if [ -f out/ReliosMirror-mac.zip ]; then echo "- **ReliosMirror-mac.zip**: Mac (Apple cipli, macOS 15 ve sonrasi) icin Relios Mirror.app. Acin, Uygulamalar klasorune surukleyin (ilk acilis: BENIOKU.txt)."; fi
             echo "- **Relios-Mirror-kaynak-kod.zip**: bu surumun kaynak kodu (BENIOKU.txt ve GELISTIRME.txt icinde)."
             echo "- **softcam-d1acde4-kaynak.zip**: sanal kameranin kaynagi (softcam, MIT)."
             echo "- **libusb-win32-src-1.2.6.0.zip**: kablolu yansitmanin USB surucusunun kaynagi (libusb-win32; LGPL / GPL)."

@@ -25,6 +25,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+#endif
 
 #include <math.h>
 #include <stdarg.h>
@@ -56,6 +63,11 @@
 #include "usbqueue.h"
 #include "version.h"
 
+#ifdef __APPLE__
+#define HW_LABEL "Donanım" /* (the M chip's media engine) */
+#else
+#define HW_LABEL "Ekran Kartı"
+#endif
 #define APP_NAME "Relios Mirror"
 #define RECEIVER_NAME "Relios Mirror" /* what the iPad shows in Screen Mirroring */
 #define CONFIG_FOLDER "ReliosMirror"
@@ -406,6 +418,15 @@ static bool enter_config_folder(void)
 	path[1023] = 0;
 	CreateDirectoryW(path, NULL);
 	return SetCurrentDirectoryW(path) != 0;
+#elif defined(__APPLE__)
+	/* ~/Library/Application Support/ReliosMirror (the receiver gets it as its current folder too) */
+	char path[1024];
+	const char *home = getenv("HOME");
+	if (!home || home[0] != '/')
+		return false;
+	snprintf(path, sizeof(path), "%s/Library/Application Support/" CONFIG_FOLDER, home);
+	mkdir(path, 0700);
+	return chdir(path) == 0;
 #else
 	char path[1024];
 	const char *home = getenv("HOME");
@@ -436,6 +457,9 @@ static void find_video_folder(void)
 	snprintf(folder, sizeof(folder), "%s\\Videos", home);
 	make_folder(folder);
 	snprintf(folder, sizeof(folder), "%s\\Videos\\" CONFIG_FOLDER, home);
+#elif defined(__APPLE__)
+	const char *home = getenv("HOME");
+	snprintf(folder, sizeof(folder), "%s/Movies/" CONFIG_FOLDER, home ? home : ".");
 #else
 	const char *home = getenv("HOME");
 	snprintf(folder, sizeof(folder), "%s/" CONFIG_FOLDER, home ? home : ".");
@@ -598,6 +622,9 @@ static void load_settings(void)
 				if (!drive && !share)
 					A.custom_folder[0] = '\0';
 			}
+#else
+			if (A.custom_folder[0] != '/')
+				A.custom_folder[0] = '\0';
 #endif
 		} else if (sscanf(line, "surum=%d", &a) == 1) {
 			version = a;
@@ -802,10 +829,17 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 	if (!R.frame || !R.pkt)
 		return false;
 	/* the graphics card's encoders first if asked (NVIDIA, AMD, Intel), then the processor's (x264) */
+#ifdef __APPLE__
+	/* (macOS: Apple's own encoder, on the M chip's media engine) */
+	static const char *const names[] = {"h264_videotoolbox", "libx264", NULL};
+	enum { GPU_ENCODERS = 1 };
+#else
 	static const char *const names[] = {"h264_nvenc", "h264_amf", "h264_qsv", "libx264", NULL};
+	enum { GPU_ENCODERS = 3 };
+#endif
 	const AVCodec *codec = NULL;
-	for (int n = A.rec_gpu ? 0 : 3; names[n] && !R.enc; n++) {
-		bool gpu = n < 3;
+	for (int n = A.rec_gpu ? 0 : GPU_ENCODERS; names[n] && !R.enc; n++) {
+		bool gpu = n < GPU_ENCODERS;
 		codec = avcodec_find_encoder_by_name(names[n]);
 		if (!codec)
 			continue;
@@ -834,19 +868,23 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 		AVDictionary *opts = NULL;
 		if (!gpu)
 			av_dict_set(&opts, "preset", "veryfast", 0);
+#ifdef __APPLE__
+		if (gpu)
+			av_dict_set(&opts, "realtime", "1", 0); /* (keeps up with the picture rather than waiting) */
+#endif
 		if (A.rec_mode == 1) {
 			/* CBR: a constant bit rate */
 			R.enc->bit_rate = (int64_t)A.rec_kbit * 1000;
 			R.enc->rc_max_rate = R.enc->bit_rate;
 			R.enc->rc_buffer_size = A.rec_kbit * 1000;
-			if (n == 0)
+			if (n == 0 && GPU_ENCODERS == 3) /* (NVIDIA's) */
 				av_dict_set(&opts, "rc", "cbr", 0);
 		} else if (A.rec_mode == 2) {
 			/* VBR: this bit rate on average, up to one and a half times it where the picture needs it */
 			R.enc->bit_rate = (int64_t)A.rec_kbit * 1000;
 			R.enc->rc_max_rate = R.enc->bit_rate * 3 / 2;
 			R.enc->rc_buffer_size = A.rec_kbit * 2000;
-			if (n == 0)
+			if (n == 0 && GPU_ENCODERS == 3)
 				av_dict_set(&opts, "rc", "vbr", 0);
 		} else if (gpu) {
 			R.enc->bit_rate = (int64_t)R.enc->width * R.enc->height * R.fps / 10; /* 1080p60: ~12 Mbit/s */
@@ -859,7 +897,7 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 			app_log("recording: the encoder %s did not open (%d)", names[n], ret);
 			avcodec_free_context(&R.enc);
 		} else {
-			snprintf(R.encoder, sizeof(R.encoder), "%s, %s", gpu ? "Ekran Kartı" : "İşlemci", rec_format_name[A.rec_format]);
+			snprintf(R.encoder, sizeof(R.encoder), "%s, %s", gpu ? HW_LABEL : "İşlemci", rec_format_name[A.rec_format]);
 		}
 	}
 	if (!R.enc) {
@@ -1417,11 +1455,18 @@ struct decoder {
 	bool warned_audio;
 };
 
+#if defined(_WIN32) || defined(__APPLE__)
 #ifdef _WIN32
+#define HW_PIX_FMT AV_PIX_FMT_D3D11
+#define HW_DEVICE AV_HWDEVICE_TYPE_D3D11VA
+#else
+#define HW_PIX_FMT AV_PIX_FMT_VIDEOTOOLBOX /* (macOS: Apple's own decoder, on the M chip's media engine) */
+#define HW_DEVICE AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+#endif
 static enum AVPixelFormat pick_format(AVCodecContext *ctx, const enum AVPixelFormat *formats)
 {
 	for (const enum AVPixelFormat *p = formats; *p != AV_PIX_FMT_NONE; p++) {
-		if (*p == AV_PIX_FMT_D3D11)
+		if (*p == HW_PIX_FMT)
 			return *p;
 	}
 	return avcodec_default_get_format(ctx, formats);
@@ -1443,10 +1488,10 @@ static bool open_video_decoder(struct decoder *d, bool h265)
 	d->vdec->thread_count = 0;
 	d->vdec->thread_type = FF_THREAD_SLICE; /* (frame threads would hold frames back) */
 	bool hw = false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 	if (A.hw_decode) {
 		AVBufferRef *device = NULL;
-		if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) >= 0) {
+		if (av_hwdevice_ctx_create(&device, HW_DEVICE, NULL, NULL, 0) >= 0) {
 			d->vdec->hw_device_ctx = device;
 			d->vdec->get_format = pick_format;
 			hw = true;
@@ -1534,7 +1579,7 @@ static void decode_video(struct decoder *d, const uint8_t *data, size_t data_len
 		return;
 	while (avcodec_receive_frame(d->vdec, d->frame) == 0) {
 		AVFrame *f = d->frame;
-		if (f->format == AV_PIX_FMT_D3D11) {
+		if (f->format == AV_PIX_FMT_D3D11 || f->format == AV_PIX_FMT_VIDEOTOOLBOX) {
 			/* decoded on the graphics card: brought to memory (NV12) */
 			av_frame_unref(d->sw);
 			if (av_hwframe_transfer_data(d->sw, f, 0) < 0) {
@@ -2397,6 +2442,15 @@ static void font_open(int px)
 		snprintf(path, sizeof(path), "%s\\Fonts\\%s", windir ? windir : "C:\\Windows", files[i]);
 		A.font = TTF_OpenFont(path, px);
 	}
+#elif defined(__APPLE__)
+	/* (all with the Turkish letters) */
+	static const char *const files[] = {"/System/Library/Fonts/Supplemental/Arial.ttf",
+					    "/System/Library/Fonts/Supplemental/Tahoma.ttf",
+					    "/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Geneva.ttf", NULL};
+	for (int i = 0; files[i] && !A.font; i++)
+		A.font = TTF_OpenFont(files[i], px);
+	if (!A.font)
+		A.font = TTF_OpenFontIndex("/System/Library/Fonts/Helvetica.ttc", px, 0);
 #else
 	A.font = TTF_OpenFont("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", px);
 #endif
@@ -2654,7 +2708,7 @@ static const char *build_settings(void)
 		choice(CMD_CODEC_NEXT, 0, !A.h265, "H.264");
 		choice(CMD_CODEC_NEXT, 1, A.h265, "H.265");
 		row("Görüntü Çözme");
-		choice(CMD_HW_DECODE, 1, A.hw_decode, "Ekran Kartı");
+		choice(CMD_HW_DECODE, 1, A.hw_decode, HW_LABEL);
 		choice(CMD_HW_DECODE, 0, !A.hw_decode, "İşlemci");
 		bool fit = SDL_AtomicGet(&A.fit169) != 0;
 		row("Görüntü Oranı");
@@ -2672,7 +2726,7 @@ static const char *build_settings(void)
 		choice(CMD_REC_RES, 1080, A.rec_res == 1080, "1080p");
 		choice(CMD_REC_RES, 1440, A.rec_res == 1440, "1440p");
 		row("Kodlayıcı");
-		choice(CMD_REC_ENCODER, 1, A.rec_gpu, "Ekran Kartı");
+		choice(CMD_REC_ENCODER, 1, A.rec_gpu, HW_LABEL);
 		choice(CMD_REC_ENCODER, 0, !A.rec_gpu, "İşlemci");
 		row("Bit Hızı");
 		choice(CMD_REC_MODE, 0, A.rec_mode == 0, "Otomatik");
@@ -2729,7 +2783,9 @@ static const char *build_settings(void)
 			       "\"Yeniden Dene\"ye basın ya da cihazı çıkarıp takın; sürerse log.txt'yi gönderin." :
 			       "iPad'i kabloyla takın, kilidini açın, \"Güven\" deyin. Wi-Fi yansıtma da açık kalır.";
 	} else if (settings_tab == 3) {
+#ifdef _WIN32
 		toggle("Windows İle Başlat", CMD_AUTOSTART, autostart_get());
+#endif
 		toggle("Pencere Her Zaman Üstte", CMD_ONTOP, A.on_top);
 #ifdef _WIN32
 		toggle("Sıkı Koruma (Wi-Fi Alıcısı)", CMD_STRICT, A.strict_on);
@@ -2766,10 +2822,15 @@ static const char *build_settings(void)
 			snprintf(device, sizeof(device), "%.*s%s", (int)keep, A.audio_device, keep < len ? "…" : "");
 		}
 		action("Ses Çıkışı", CMD_AUDIO_DEVICE, device);
+#ifdef _WIN32
 		toggle("Sanal Kamera", CMD_VCAM, SDL_AtomicGet(&A.vcam_on) != 0);
 		if (camera_installed_cached())
 			action("Sanal Kamerayı Windows'tan Kaldır", CMD_VCAM_REMOVE, "Kaldır");
 		note = "Sanal kamerayı önce burada açın, sonra programda \"Relios Mirror Camera\"yı seçin.";
+#else
+		note = "Sanal kamera için: OBS'te bu pencereyi \"Pencere Yakalama\" ile alın, OBS'in \"Sanal Kamerayı "
+		       "Başlat\" düğmesine basın.";
+#endif
 	}
 	return note;
 }
@@ -2825,9 +2886,15 @@ static void draw_bar(int ow, int oh)
 	panel_rect = (SDL_Rect){0, 0, 0, 0};
 	if (settings_open) {
 		static const char *const tab_names[] = {"Görüntü", "Kayıt", "Cihaz", "Program", "USB"};
+#ifdef _WIN32
 		static const int tab_order[] = {0, 1, 2, 4, 3};
+		const int tab_total = 5;
+#else
+		static const int tab_order[] = {0, 1, 2, 3}; /* (no wired mirroring yet outside Windows: no "USB") */
+		const int tab_total = 4;
+#endif
 		int tabs = button_count;
-		for (int i = 0; i < 5; i++)
+		for (int i = 0; i < tab_total; i++)
 			add_button(CMD_TAB, tab_order[i], KIND_CHOICE, settings_tab == tab_order[i], "%s",
 				   tab_names[tab_order[i]]);
 		int first = button_count;
@@ -3093,6 +3160,20 @@ static void change_volume(int delta)
 	save_settings();
 }
 
+#ifdef __APPLE__
+/* runs a program of macOS by its full path with these arguments (no shell); its exit code, or -1 */
+static int mac_run(const char *const *argv)
+{
+	pid_t pid;
+	if (posix_spawn(&pid, argv[0], NULL, NULL, (char *const *)argv, environ) != 0)
+		return -1;
+	int status = 0;
+	if (waitpid(pid, &status, 0) < 0)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+#endif
+
 static void open_video_folder(void)
 {
 #ifdef _WIN32
@@ -3100,6 +3181,14 @@ static void open_video_folder(void)
 	if (w)
 		ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
 	free(w);
+#elif defined(__APPLE__)
+	char folder[1024];
+	SDL_LockMutex(A.mutex);
+	snprintf(folder, sizeof(folder), "%s", A.video_folder);
+	SDL_UnlockMutex(A.mutex);
+	const char *argv[] = {"/usr/bin/open", "--", folder, NULL};
+	if (folder[0] == '/')
+		mac_run(argv);
 #endif
 }
 
@@ -3125,6 +3214,27 @@ static void choose_video_folder(void)
 		set_notice("Kayıt yeri değişti  •  Klasörü açmak için tıklayın", true);
 	}
 	CoTaskMemFree(chosen);
+#elif defined(__APPLE__)
+	/* macOS's own folder dialog (through AppleScript: a fixed script, nothing of the user's in it) */
+	FILE *p = popen("/usr/bin/osascript -e 'POSIX path of (choose folder with prompt \"Kayıtların ve ekran "
+			"görüntülerinin kaydedileceği klasörü seçin\")' 2>/dev/null",
+			"r");
+	if (!p)
+		return;
+	char folder[1024] = "";
+	if (!fgets(folder, sizeof(folder), p))
+		folder[0] = '\0';
+	pclose(p);
+	folder[strcspn(folder, "\r\n")] = '\0';
+	size_t len = strlen(folder);
+	if (len > 1 && folder[len - 1] == '/')
+		folder[len - 1] = '\0';
+	if (folder[0] == '/') {
+		snprintf(A.custom_folder, sizeof(A.custom_folder), "%s", folder);
+		find_video_folder();
+		save_settings();
+		set_notice("Kayıt yeri değişti  •  Klasörü açmak için tıklayın", true);
+	}
 #endif
 }
 
@@ -4033,6 +4143,39 @@ int main(int argc, char *argv[])
 	if (argc == 5 && !strcmp(argv[1], "--usb-switch"))
 		return usbqt_switch_main(argc, argv);
 
+	if (argc == 2 && !strcmp(argv[1], "--selftest")) {
+		/* (for the build: what the program needs at its start, without a window) */
+		int bad = 0;
+		TTF_Init();
+		font_open(20);
+		printf("font: %s\n", A.font ? "ok" : "MISSING");
+		bad += !A.font;
+		const AVCodec *h264 = avcodec_find_decoder(AV_CODEC_ID_H264), *hevc = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+		const AVCodec *aac = avcodec_find_decoder(AV_CODEC_ID_AAC);
+		printf("decoders: h264 %s, hevc %s, aac %s\n", h264 ? "ok" : "MISSING", hevc ? "ok" : "MISSING",
+		       aac ? "ok" : "MISSING");
+		bad += !h264 + !hevc + !aac;
+		const AVCodec *x264 = avcodec_find_encoder_by_name("libx264"), *aac_enc = avcodec_find_encoder(AV_CODEC_ID_AAC);
+		const AVCodec *png = avcodec_find_encoder(AV_CODEC_ID_PNG);
+		printf("encoders: x264 %s, aac %s, png %s\n", x264 ? "ok" : "MISSING", aac_enc ? "ok" : "MISSING",
+		       png ? "ok" : "MISSING");
+		bad += !x264 + !aac_enc + !png;
+		static const char *const muxers[] = {"mp4", "mov", "matroska"};
+		for (int i = 0; i < 3; i++) {
+			bool have = av_guess_format(muxers[i], NULL, NULL) != NULL;
+			printf("muxer %s: %s\n", muxers[i], have ? "ok" : "MISSING");
+			bad += !have;
+		}
+#ifdef __APPLE__
+		printf("encoder videotoolbox: %s\n", avcodec_find_encoder_by_name("h264_videotoolbox") ? "ok" : "MISSING");
+		AVBufferRef *vt = NULL;
+		int r = av_hwdevice_ctx_create(&vt, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0);
+		printf("videotoolbox decoding: %s (%d)\n", r >= 0 ? "ok" : "not available", r);
+		av_buffer_unref(&vt);
+#endif
+		printf("selftest: %s\n", bad ? "FAILED" : "ok");
+		return bad ? 1 : 0;
+	}
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 	/* (the program may stay open all day: the screen may switch off and the computer may sleep, except while
 	 * something is mirrored; see the loop) */
@@ -4070,9 +4213,25 @@ int main(int argc, char *argv[])
 	if (!A.pending || !A.upload || !A.last)
 		return 1;
 
+#ifdef __APPLE__
+	{
+		/* next to this program, in the bundle's Contents/MacOS (SDL's base path is Contents/Resources) */
+		char raw[PATH_MAX], real[PATH_MAX];
+		uint32_t n = sizeof(raw);
+		A.exe[0] = '\0';
+		if (_NSGetExecutablePath(raw, &n) == 0 && realpath(raw, real)) {
+			char *slash = strrchr(real, '/');
+			if (slash) {
+				slash[1] = '\0';
+				snprintf(A.exe, sizeof(A.exe), "%s" RECEIVER_EXE, real);
+			}
+		}
+	}
+#else
 	char *base = SDL_GetBasePath();
 	snprintf(A.exe, sizeof(A.exe), "%s" RECEIVER_EXE, base ? base : "");
 	SDL_free(base);
+#endif
 
 	if (!enter_config_folder()) {
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_NAME, "Ayar klasörü açılamadı.", NULL);

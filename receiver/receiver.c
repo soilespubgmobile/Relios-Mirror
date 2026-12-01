@@ -689,13 +689,20 @@ int main(int argc, char **argv)
 
 	/* fixed ports, so that the firewall rule can name them: TCP 7000 (requests) and 7100 (video),
 	 * UDP 6000 (timing), 6001 (control), 7011 (audio) */
+#ifdef __APPLE__
+	/* macOS: its own AirPlay Receiver (Control Center) listens on TCP 7000 and 5000, so other fixed ports here;
+	 * the iPad finds them in the announcement */
+	unsigned short tcp[2] = {47100, 47000};
+	unsigned short udp[3] = {46000, 46001, 47011};
+#else
 	unsigned short tcp[2] = {7100, 7000};
 	unsigned short udp[3] = {6000, 6001, 7011};
+#endif
 	raop_set_tcp_ports(raop, tcp);
 	raop_set_udp_ports(raop, udp);
 	unsigned short port = raop_get_port(raop);
 	if (raop_start_httpd(raop, &port) < 0) {
-		send_text(RA_MSG_STATUS, "error text=could not listen on TCP 7000");
+		send_text(RA_MSG_STATUS, "error text=could not listen on TCP %u", (unsigned)tcp[1]);
 		return 1;
 	}
 	raop_set_port(raop, port);

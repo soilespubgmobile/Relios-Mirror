@@ -16,9 +16,16 @@ set(UX ${CMAKE_CURRENT_SOURCE_DIR}/uxplay/lib)
 set(PL ${CMAKE_CURRENT_SOURCE_DIR}/libplist)
 
 file(GLOB UX_SOURCES ${UX}/*.c)
+list(REMOVE_ITEM UX_SOURCES ${UX}/dnssd_bonjour.c)
 file(GLOB UX_LLHTTP ${UX}/llhttp/*.c)
 file(GLOB UX_PLAYFAIR ${UX}/playfair/*.c)
-file(GLOB UX_MDNSD ${UX}/mdnsd/*.c)
+if(APPLE)
+  # macOS: the announcement through the system's own Bonjour (dnssd_bonjour.c): its mDNSResponder owns UDP 5353 and
+  # the computer's name, which a second responder would answer for too
+  set(UX_MDNSD ${UX}/dnssd_bonjour.c)
+else()
+  file(GLOB UX_MDNSD ${UX}/mdnsd/*.c)
+endif()
 set(PL_SOURCES
     ${PL}/src/base64.c ${PL}/src/bplist.c ${PL}/src/bytearray.c ${PL}/src/common.c ${PL}/src/hashtable.c
     ${PL}/src/jplist.c ${PL}/src/jsmn.c ${PL}/src/oplist.c ${PL}/src/out-default.c ${PL}/src/out-limd.c
@@ -49,6 +56,10 @@ if(WIN32)
   if(RELIOS_AIRPLAY_STATIC)
     target_link_options(relios-airplay-receiver PRIVATE -static -static-libgcc)
   endif()
+elseif(APPLE)
+  # (OpenSSL linked in: the receiver needs nothing from Homebrew at run time)
+  target_compile_definitions(relios-airplay-receiver PRIVATE _DARWIN_C_SOURCE)
+  target_link_libraries(relios-airplay-receiver PRIVATE pthread m)
 else()
   target_compile_definitions(relios-airplay-receiver PRIVATE _GNU_SOURCE)
   target_compile_definitions(relios_plist PRIVATE _GNU_SOURCE)
