@@ -201,7 +201,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q ninja-build pkg-config libssl-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core \
-            libavcodec-dev libavformat-dev libswscale-dev libavutil-dev valgrind python3-cryptography
+            libavcodec-dev libavformat-dev libswscale-dev libavutil-dev valgrind python3-cryptography ffmpeg
       - name: The program (non-Windows code), -Werror on its own files
         run: |
           cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Werror=implicit-function-declaration -Werror=return-type"
@@ -209,6 +209,67 @@ jobs:
           build-linux/bin/ReliosMirror --selftest
       - name: The checks without an iPad
         run: sh tests/run_checks.sh quick
+      - name: The whole program at work (stand-in receiver, no screen), built with AddressSanitizer + UBSan
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRELIOS_AIRPLAY_STATIC=OFF \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan
+          bash tests/app_checks.sh build-asan/bin/ReliosMirror build-asan/bin/relios-airplay-receiver /tmp/app-checks
+
+  # macOS, the app as released and the same code with AddressSanitizer + UBSan, every check without an iPad
+  # (tests/mac_checks.sh). On an Intel Mac (the Intel half of the app) and, when GitHub has one free, on an Apple
+  # silicon Mac (the half the user's Mac runs): that one may wait for a machine and is not required.
+  test-macos:
+    needs: build-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ReliosMirror-mac
+          path: mac-app
+      - name: Unpack the app
+        run: ditto -x -k mac-app/ReliosMirror-mac.zip mac-app/ && ls -la "mac-app/Relios Mirror.app/Contents/MacOS"
+      - name: The libraries (for the sanitizer build)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            build-mac/deps-arm64
+            build-mac/deps-x86_64
+          key: mac-deps-${{ hashFiles('mac-kitapliklar.sh') }}
+      - name: Test tools
+        run: |
+          brew install ffmpeg ninja pkgconf
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q cryptography
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Every check without an iPad
+        run: bash tests/mac_checks.sh "mac-app/Relios Mirror.app"
+      - name: What the checks wrote (for reading afterwards)
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/checks"
+          cd /tmp/relios-mac-checks 2>/dev/null && find . -name '*.txt' -o -name '*.log' | tar -cf "$RUNNER_TEMP/checks/checks.tar" -T - || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mac-checks-${{ matrix.os }}
+          path: ${{ runner.temp }}/checks
+          if-no-files-found: ignore
 
   # macOS (Apple silicon): "Relios Mirror.app", zipped (paketle-mac.sh builds SDL2, SDL2_ttf and FFmpeg from fixed
   # commits, puts every library into the app and checks it with Homebrew out of reach).

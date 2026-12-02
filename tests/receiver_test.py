@@ -13,6 +13,9 @@ import sys
 import threading
 import time
 
+# the receiver's RTSP port: 7000, on macOS 47000 (its own AirPlay Receiver has 7000); RELIOS_PORT to choose
+PORT = int(os.environ.get('RELIOS_PORT', '47000' if sys.platform == 'darwin' else '7000'))
+
 EXE, WORK = sys.argv[1], sys.argv[2]
 os.makedirs(WORK, exist_ok=True)
 KEY = os.path.join(WORK, 'receiver-key.pem')
@@ -79,7 +82,7 @@ class Receiver:
 
 
 def rtsp(method, url, body=b'', headers=None, sock=None, keep=False):
-    s = sock or socket.create_connection(('127.0.0.1', 7000), timeout=5)
+    s = sock or socket.create_connection(('127.0.0.1', PORT), timeout=5)
     h = {'CSeq': '1', 'User-Agent': 'AirPlay/650.1', 'Content-Length': str(len(body))}
     h.update(headers or {})
     req = f'{method} {url} RTSP/1.0\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in h.items()) + '\r\n'
@@ -101,7 +104,7 @@ def rtsp(method, url, body=b'', headers=None, sock=None, keep=False):
 
 def rtsp_answer(method, url, body=b'', headers=None):
     """the whole answer: status line, headers (lower-case names), body"""
-    s = socket.create_connection(('127.0.0.1', 7000), timeout=5)
+    s = socket.create_connection(('127.0.0.1', PORT), timeout=5)
     h = {'CSeq': '1', 'User-Agent': 'AirPlay/650.1', 'Content-Length': str(len(body))}
     h.update(headers or {})
     req = f'{method} {url} RTSP/1.0\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in h.items()) + '\r\n'
@@ -210,7 +213,7 @@ for method, url in (('SETUP', 'rtsp://127.0.0.1/1'), ('RECORD', 'rtsp://127.0.0.
     first, _ = rtsp(method, url, os.urandom(16))
     check('470' in first, f'{method} {url} before pairing is refused ({first})')
 def http_first_line(request):
-    s = socket.create_connection(('127.0.0.1', 7000), timeout=3)
+    s = socket.create_connection(('127.0.0.1', PORT), timeout=3)
     s.sendall(request)
     try:
         data = s.recv(4096)
@@ -247,7 +250,7 @@ check('470' in first, f'after that pair-pin-start is refused ({first})')
 # 5. rubbish does not stop it
 for i in range(300):
     try:
-        s = socket.create_connection(('127.0.0.1', 7000), timeout=2)
+        s = socket.create_connection(('127.0.0.1', PORT), timeout=2)
         s.sendall(os.urandom(1 + (i * 37) % 3000))
         s.close()
     except OSError:

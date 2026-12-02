@@ -565,7 +565,11 @@ static void load_settings(void)
 	A.rec_kbit = 15000;
 	A.hw_decode = true;
 	A.usb_on = false;
+#ifdef _WIN32
 	A.strict_on = true; /* (on unless switched off: if the box cannot be used here, the receiver runs without it) */
+#else
+	A.strict_on = false; /* (an AppContainer is Windows': elsewhere there is none to try, nor anything to warn of) */
+#endif
 	SDL_AtomicSet(&A.volume, 100);
 	SDL_AtomicSet(&A.muted, 0);
 	FILE *f = fopen("ayarlar.txt", "r");
@@ -609,7 +613,9 @@ static void load_settings(void)
 		} else if (sscanf(line, "hizli_sarj=%d", &a) == 1) {
 			A.fast_charge = a != 0;
 		} else if (sscanf(line, "siki_koruma=%d", &a) == 1) {
+#ifdef _WIN32
 			A.strict_on = a != 0;
+#endif
 		} else if (!strncmp(line, "kayit_klasoru=", 14)) {
 			snprintf(A.custom_folder, sizeof(A.custom_folder), "%s", line + 14);
 			A.custom_folder[strcspn(A.custom_folder, "\r\n")] = '\0';
@@ -1453,6 +1459,7 @@ struct decoder {
 	float *mix;
 	size_t mix_cap;
 	bool warned_audio;
+	bool told_where; /* where the first picture was decoded was written to the log */
 };
 
 #if defined(_WIN32) || defined(__APPLE__)
@@ -1579,6 +1586,12 @@ static void decode_video(struct decoder *d, const uint8_t *data, size_t data_len
 		return;
 	while (avcodec_receive_frame(d->vdec, d->frame) == 0) {
 		AVFrame *f = d->frame;
+		if (!d->told_where) {
+			d->told_where = true;
+			app_log("the first picture: %dx%d, decoded %s", f->width, f->height,
+				f->format == AV_PIX_FMT_D3D11 || f->format == AV_PIX_FMT_VIDEOTOOLBOX ? "on the graphics card" :
+													 "by the processor");
+		}
 		if (f->format == AV_PIX_FMT_D3D11 || f->format == AV_PIX_FMT_VIDEOTOOLBOX) {
 			/* decoded on the graphics card: brought to memory (NV12) */
 			av_frame_unref(d->sw);
@@ -2283,8 +2296,13 @@ static void session_start(void)
 		session_fail("Alıcı korumalı modda başlatılamadı");
 		return;
 	}
-	app_log("receiver started (%s); paired devices: %d, pairing a new device: %s, asked %dx%d@%d %s",
-		A.strict_now ? "strict protection: AppContainer" : "low integrity", (int)paired_n, allow ? "on" : "off",
+#ifdef _WIN32
+	const char *box = A.strict_now ? "strict protection: AppContainer" : "low integrity";
+#else
+	const char *box = "its own process";
+#endif
+	app_log("receiver started (%s); paired devices: %d, pairing a new device: %s, asked %dx%d@%d %s", box,
+		(int)paired_n, allow ? "on" : "off",
 		A.width, A.height, A.fps, A.h265 ? "H.264/H.265" : "H.264");
 
 	char config[512];
@@ -2360,9 +2378,14 @@ static void status_text(char *status, size_t size)
 		snprintf(status, size, "Yeniden başlatılıyor…");
 		break;
 	default:
+#ifdef __APPLE__
+		if (strstr(A.error, "TCP 47000"))
+			snprintf(status, size, "Hata: 47000 portu kullanımda (Relios Mirror zaten açık olabilir)");
+#else
 		if (strstr(A.error, "TCP 7000"))
 			snprintf(status, size,
 				 "Hata: 7000 portu kullanımda (OBS'teki iPad Yansıtma ya da başka bir AirPlay alıcısı açık olabilir)");
+#endif
 		else
 			snprintf(status, size, "Hata: %s", A.error);
 		break;
@@ -3585,10 +3608,16 @@ static bool confirm(const char *text, bool yes_is_default)
  * virtual camera stay as they are) */
 static void reset_everything(void)
 {
+#ifdef _WIN32
 	if (!confirm("Bütün ayarlar ilk açılıştaki haline dönecek ve eşleşmiş cihazlar unutulacak.\n"
 		     "(Güvenlik duvarı izni, kurulu sanal kamera ve USB sürücüsü yerinde kalır.)\n\nDevam edilsin mi?",
 		     false))
 		return;
+#else
+	if (!confirm("Bütün ayarlar ilk açılıştaki haline dönecek ve eşleşmiş cihazlar unutulacak.\n\nDevam edilsin mi?",
+		     false))
+		return;
+#endif
 	usbqt_stop(false);
 	session_stop();
 	proc_strict_remove(); /* (as at a first start: what it was given in Windows is taken back, and made anew) */
@@ -4137,6 +4166,115 @@ static int other_copies(bool end_them)
 }
 #endif
 
+/* ---- the test run (tests/mac_checks.sh): "--test <folder> [<receiver>]". The folder is the settings folder (the
+ * user's own is not touched), the receiver may be another program (tests/fake_receiver.py sends a known picture and
+ * sound). Once the first picture is shown, the program does what a user would, in this order, and then ends: its exit
+ * code says whether a picture came at all; the checks read the log, the recordings and the screenshot. */
+static struct {
+	bool on;
+	int listen_for; /* RELIOS_TEST_LISTEN=<seconds>: with the real receiver: it must listen; then that long, and end */
+	Uint32 started, first_picture, listening;
+	int next;   /* the next step of the script */
+	int result; /* the exit code */
+} T;
+
+enum { TEST_SMALL = 1000, TEST_LARGE, TEST_QUIT };
+
+static bool enter_test_folder(const char *folder)
+{
+#ifdef _WIN32
+	wchar_t *w = to_wide(folder);
+	bool ok = w && SetCurrentDirectoryW(w);
+	free(w);
+	return ok;
+#else
+	return chdir(folder) == 0;
+#endif
+}
+
+static bool test_step(Uint32 now)
+{
+	static const struct {
+		Uint32 at; /* ms after the first picture */
+		int cmd, arg;
+		const char *what;
+	} script[] = {
+		{800, CMD_RECORD, 0, "recording on"},
+		{1800, CMD_SCREENSHOT, 0, "screenshot"},
+		{2300, CMD_FULLSCREEN, 0, "full screen on"},
+		{3800, CMD_FULLSCREEN, 0, "full screen off"},
+		{4300, TEST_SMALL, 0, "window 960x560"},
+		{4900, TEST_LARGE, 0, "window 1280x720"},
+		{5300, CMD_MUTE, 0, "sound off"},
+		{5600, CMD_MUTE, 0, "sound on"},
+		{5800, CMD_VOL_DOWN, 0, "volume down"},
+		{5900, CMD_VOL_UP, 0, "volume up"},
+		{6000, CMD_ONTOP, 0, "always on top on"},
+		{6200, CMD_ONTOP, 0, "always on top off"},
+		{6400, CMD_SETTINGS, 0, "settings open"},
+		{6700, CMD_TAB, 1, "settings: recording"},
+		{7000, CMD_TAB, 2, "settings: device"},
+		{7300, CMD_TAB, 3, "settings: program"},
+		{7600, CMD_TAB, 0, "settings: picture"},
+		{7900, CMD_SETTINGS, 0, "settings closed"},
+		{9000, CMD_RECORD, 0, "recording off"},
+		{9300, CMD_SCREENSHOT, 0, "screenshot"},
+		{11000, TEST_QUIT, 0, "end"},
+	};
+	if (T.listen_for > 0) {
+		if (!T.listening && SDL_AtomicGet(&A.listened)) {
+			T.listening = now ? now : 1;
+			app_log("test: the receiver listens %u ms after the start", (unsigned)(now - T.started));
+		}
+		if (T.listening && now - T.listening >= (Uint32)T.listen_for * 1000u) {
+			app_log("test: done (the receiver listened)");
+			T.result = 0;
+			return true;
+		}
+		if (!T.listening && now - T.started > 25000) {
+			app_log("test: the receiver did not listen within 25 s");
+			T.result = 4;
+			return true;
+		}
+		return false;
+	}
+	SDL_LockMutex(A.frame_mutex);
+	bool picture = A.have_frame;
+	SDL_UnlockMutex(A.frame_mutex);
+	if (!T.first_picture) {
+		if (picture) {
+			T.first_picture = now ? now : 1;
+			app_log("test: first picture %u ms after the start", (unsigned)(now - T.started));
+		} else if (now - T.started > 30000) {
+			app_log("test: no picture within 30 s");
+			T.result = 2;
+			return true;
+		}
+		return false;
+	}
+	Uint32 t = now - T.first_picture;
+	while (T.next < (int)(sizeof(script) / sizeof(script[0])) && t >= script[T.next].at) {
+		int cmd = script[T.next].cmd, arg = script[T.next].arg;
+		app_log("test: %s", script[T.next].what);
+		T.next++;
+		if (cmd == TEST_QUIT) {
+			SDL_LockMutex(A.frame_mutex);
+			picture = A.have_frame;
+			SDL_UnlockMutex(A.frame_mutex);
+			app_log("test: done (%s)", picture ? "the picture is still shown" : "NO PICTURE at the end");
+			T.result = picture ? 0 : 3;
+			return true;
+		}
+		if (cmd == TEST_SMALL || cmd == TEST_LARGE) {
+			SDL_SetWindowSize(A.win, cmd == TEST_SMALL ? 960 : 1280, cmd == TEST_SMALL ? 560 : 720);
+		} else {
+			run_command(cmd, arg);
+		}
+		draw();
+	}
+	return false;
+}
+
 int main(int argc, char *argv[])
 {
 	/* this program started again for a short USB task (usbqt.c): no window, no settings */
@@ -4175,6 +4313,14 @@ int main(int argc, char *argv[])
 #endif
 		printf("selftest: %s\n", bad ? "FAILED" : "ok");
 		return bad ? 1 : 0;
+	}
+	const char *test_folder = NULL, *test_receiver = NULL;
+	if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "--test")) {
+		T.on = true;
+		const char *listen = getenv("RELIOS_TEST_LISTEN");
+		T.listen_for = listen ? atoi(listen) : 0;
+		test_folder = argv[2];
+		test_receiver = argc == 4 ? argv[3] : NULL;
 	}
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 	/* (the program may stay open all day: the screen may switch off and the computer may sleep, except while
@@ -4233,14 +4379,19 @@ int main(int argc, char *argv[])
 	SDL_free(base);
 #endif
 
-	if (!enter_config_folder()) {
-		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_NAME, "Ayar klasörü açılamadı.", NULL);
+	if (test_receiver)
+		snprintf(A.exe, sizeof(A.exe), "%s", test_receiver);
+	if (T.on ? !enter_test_folder(test_folder) : !enter_config_folder()) {
+		if (!T.on)
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_NAME, "Ayar klasörü açılamadı.", NULL);
 		return 1;
 	}
 	remove("log-onceki.txt"); /* (the log of the run before is kept: what went wrong can be looked up) */
 	rename("log.txt", "log-onceki.txt");
 	log_file = fopen("log.txt", "w");
 	app_log("Relios Mirror %s started; receiver: %s", APP_VERSION, A.exe);
+	if (T.on)
+		app_log("test run in %s", test_folder);
 	av_log_set_level(AV_LOG_ERROR);
 	load_settings();
 	/* "Sıkı Koruma" switched off: whatever it was once given in Windows and not yet taken back goes now */
@@ -4362,7 +4513,18 @@ int main(int argc, char *argv[])
 					redraw = true;
 				} else if (e.type == SDL_KEYDOWN &&
 					   (!e.key.repeat || e.key.keysym.sym == SDLK_UP || e.key.keysym.sym == SDLK_DOWN)) {
+#ifdef __APPLE__
+					/* (macOS: Command and Control combinations are the system's (Command-M minimizes, Command-H
+					 * hides): not this program's one-key commands. Command-W closes the window, as elsewhere) */
+					if (e.key.keysym.mod & KMOD_GUI) {
+						if (e.key.keysym.sym == SDLK_w)
+							quit = true;
+					} else if (!(e.key.keysym.mod & KMOD_CTRL)) {
+						cmd = key_command(e.key.keysym.sym);
+					}
+#else
 					cmd = key_command(e.key.keysym.sym);
+#endif
 				} else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
 					A.bar_until = SDL_GetTicks() + 2500;
 					bool inside = false;
@@ -4401,6 +4563,12 @@ int main(int argc, char *argv[])
 		}
 
 		Uint32 now = SDL_GetTicks();
+		if (T.on && !quit) {
+			if (!T.started)
+				T.started = now ? now : 1;
+			if (test_step(now))
+				quit = true;
+		}
 		if (!quit && A.apply_at && SDL_TICKS_PASSED(now, A.apply_at)) {
 			A.apply_at = 0;
 			session_start();
@@ -4507,5 +4675,5 @@ int main(int argc, char *argv[])
 	SDL_DestroyRenderer(A.ren);
 	SDL_DestroyWindow(A.win);
 	SDL_Quit();
-	return 0;
+	return T.on ? T.result : 0;
 }

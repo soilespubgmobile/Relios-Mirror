@@ -22,6 +22,9 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+# the receiver's RTSP port: 7000, on macOS 47000 (its own AirPlay Receiver has 7000); RELIOS_PORT to choose
+PORT = int(os.environ.get('RELIOS_PORT', '47000' if sys.platform == 'darwin' else '7000'))
+
 EXE, WORK = sys.argv[1], sys.argv[2]
 os.makedirs(WORK, exist_ok=True)
 KEY = os.path.join(WORK, 'security-key.pem')
@@ -93,7 +96,7 @@ class Receiver:
 
 
 def connect():
-    return socket.create_connection(('127.0.0.1', 7000), timeout=5)
+    return socket.create_connection(('127.0.0.1', PORT), timeout=5)
 
 
 def request(s, method, url, body=b'', ctype='application/octet-stream', cseq=[0]):

@@ -17,6 +17,9 @@ import sys
 import threading
 import time
 
+# the receiver's RTSP port: 7000, on macOS 47000 (its own AirPlay Receiver has 7000); RELIOS_PORT to choose
+PORT = int(os.environ.get('RELIOS_PORT', '47000' if sys.platform == 'darwin' else '7000'))
+
 EXE, WORK = sys.argv[1], sys.argv[2]
 SECONDS = float(sys.argv[3]) if len(sys.argv) > 3 else 120.0
 rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
@@ -174,7 +177,7 @@ lock = threading.Lock()
 def tcp_worker(stop_at):
     while time.time() < stop_at:
         try:
-            s = socket.create_connection(('127.0.0.1', 7000), timeout=3)
+            s = socket.create_connection(('127.0.0.1', PORT), timeout=3)
         except OSError:
             time.sleep(0.05)
             continue
@@ -244,7 +247,7 @@ for allow in (False, True):
     # still answers a plain request
     answered = False
     try:
-        s = socket.create_connection(('127.0.0.1', 7000), timeout=5)
+        s = socket.create_connection(('127.0.0.1', PORT), timeout=5)
         s.sendall(b'GET /info RTSP/1.0\r\nCSeq: 1\r\n\r\n')
         answered = s.recv(4096).startswith(b'RTSP/1.0 ')
         s.close()
