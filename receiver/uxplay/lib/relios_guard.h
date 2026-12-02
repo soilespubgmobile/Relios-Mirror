@@ -2,7 +2,8 @@
  * RELIOS: who may talk to the receiver (ReliosOBS's addition to UxPlay's library, LGPL-2.1 like it).
  *
  * The receiver only answers devices on the local network: private IPv4 (10/8, 172.16/12, 192.168/16),
- * IPv4 link-local (169.254/16), IPv6 unique local (fc00::/7) and link-local (fe80::/10) addresses.
+ * IPv4 link-local (169.254/16), IPv6 unique local (fc00::/7) and link-local (fe80::/10) addresses, and (not on
+ * Windows, where only IPv4 is announced) global IPv6 addresses in the same /64 as one of the computer's own.
  * Loopback is refused too, except in the receiver's own tests (relios_guard_allow_loopback).
  */
 #ifndef RELIOS_GUARD_H

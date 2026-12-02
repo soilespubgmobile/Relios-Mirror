@@ -230,9 +230,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-15]
+        # Intel on macOS 15 (the one that must pass), and as more: Intel on macOS 26, Apple silicon on macOS 26 (its
+        # runners have not always been given to this repository: a job that waits for one holds nothing up)
+        os: [macos-15-intel, macos-26-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    continue-on-error: ${{ matrix.os != 'macos-15-intel' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

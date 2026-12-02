@@ -97,8 +97,8 @@ else
 	else
 		export ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=0:print_summary=1
 		export UBSAN_OPTIONS=print_stacktrace=1
-		bash "$ROOT/tests/app_checks.sh" "$WORK/asan/bin/ReliosMirror" "$WORK/asan/bin/relios-airplay-receiver" \
-			"$WORK/asan-run"
+		BONJOUR_CHECK=$WORK/mac_bonjour_check bash "$ROOT/tests/app_checks.sh" "$WORK/asan/bin/ReliosMirror" \
+			"$WORK/asan/bin/relios-airplay-receiver" "$WORK/asan-run"
 		result "the program at work (AddressSanitizer + UBSan)" $?
 		ARECV=$WORK/asan/bin/relios-airplay-receiver
 		for t in receiver_test receiver_security_test; do

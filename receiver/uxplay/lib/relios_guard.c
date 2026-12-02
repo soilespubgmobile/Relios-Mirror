@@ -7,7 +7,40 @@
 #include "netutils.h"
 #include "relios_guard.h"
 
+#ifndef _WIN32
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
 static bool allow_loopback = false;
+
+#ifndef _WIN32
+/* A global IPv6 address (2000::/3) on this computer's own network: one in the same /64 as an address of its own (a
+ * network with IPv6 gives every device such an address; macOS's Bonjour announces the computer's ones, and an
+ * Apple device may connect from its own). Every other global address is somewhere on the internet. */
+static bool ipv6_on_link(const unsigned char *addr)
+{
+    struct ifaddrs *list = NULL, *i;
+    bool found = false;
+    if (getifaddrs(&list)) {
+        return false;
+    }
+    for (i = list; i && !found; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET6 || !(i->ifa_flags & IFF_UP) ||
+            (i->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT))) {
+            continue; /* (a VPN's tunnel is point to point: its other end is not on this network) */
+        }
+        const unsigned char *mine = ((const struct sockaddr_in6 *) (const void *) i->ifa_addr)->sin6_addr.s6_addr;
+        if ((mine[0] & 0xe0) == 0x20 && !memcmp(mine, addr, 8)) {
+            found = true;
+        }
+    }
+    freeifaddrs(list);
+    return found;
+}
+#endif
 
 void relios_guard_allow_loopback(bool allow)
 {
@@ -48,6 +81,11 @@ bool relios_guard_local_address(const unsigned char *addr, int len)
         if (!memcmp(addr, loopback6, 16)) {
             return allow_loopback;
         }
+#ifndef _WIN32
+        if ((addr[0] & 0xe0) == 0x20) {
+            return ipv6_on_link(addr);                      /* 2000::/3, in this network's /64 */
+        }
+#endif
         return false;
     }
     return false;

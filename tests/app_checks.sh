@@ -12,9 +12,12 @@
 # picture) and the screenshots (size, not blank). Exits 1 if any check failed. Sanitizer reports in the program's
 # output fail the case too.
 set -u
-APPEXE=$1
-RECV=$2
-WORK=$3
+# (absolute: the program works in its test folder)
+abs() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
+APPEXE=$(abs "$1")
+RECV=$(abs "$2")
+mkdir -p "$3"
+WORK=$(cd "$3" && pwd)
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 FAKE=$ROOT/tests/fake_receiver.py
 MEDIA=$WORK/media
@@ -63,6 +66,7 @@ run_case() {
 	rm -rf "$dir"
 	mkdir -p "$dir/videos"
 	{
+		echo "surum=5" # (the settings' version: without it they count as old ones and are brought forward)
 		for line in "$@"; do echo "$line"; done
 		echo "kayit_klasoru=$dir/videos"
 	} >"$dir/ayarlar.txt"
@@ -70,7 +74,7 @@ run_case() {
 	echo "=== $name: $codec $size @ $fps, settings: $*"
 	local started=$SECONDS
 	FAKE_VIDEO=$video FAKE_CODEC=$codec FAKE_SIZE=$size FAKE_FPS=$fps FAKE_AUDIO=$MEDIA/tone.aac FAKE_LOG=$dir/fake.log \
-		"$APPEXE" --test "$dir" "$FAKE" >"$dir/output.txt" 2>&1
+		FAKE_LOCALNET=${CASE_LOCALNET:-0} "$APPEXE" --test "$dir" "$FAKE" >"$dir/output.txt" 2>&1
 	local code=$?
 	echo "     (the run took $((SECONDS - started)) s)"
 	local log=$dir/log.txt
@@ -111,14 +115,23 @@ run_case() {
 	else
 		ok "$name: $where"
 	fi
-	# error lines in the log (the sound line above is judged on its own)
+	# error lines in the log (the sound line above is judged on its own; an encoder of a graphics card this computer
+	# does not have, tried before the next one, is not an error)
+	grep -E "recording: the encoder .* did not open" "$log" | sed 's/^/     (tried first) /'
 	local bad
-	bad=$(grep -iE "$LOG_ERRORS" "$log" | grep -vE "no sound output|test: |strict protection" || true)
+	bad=$(grep -iE "$LOG_ERRORS" "$log" | grep -vE "no sound output|test: |strict protection|recording: the encoder .* did not open" || true)
 	if [ -n "$bad" ]; then
 		fail "$name: error lines in the log:"
 		echo "$bad" | head -20
 	else
 		ok "$name: no error lines in the log"
+	fi
+	if [ "${CASE_LOCALNET:-0}" = 1 ]; then
+		# (what the macOS receiver says while the local network permission is not given, then once it is)
+		grep -q "macOS has not allowed local network access" "$log" &&
+			grep -q "macOS allowed local network access" "$log" &&
+			ok "$name: the local network permission's \"not given\" and \"given\" were taken" ||
+			fail "$name: the local network permission's messages were not taken"
 	fi
 
 	# the recording
@@ -179,7 +192,7 @@ run_case port-h264 h264 1668x2420 60 "$MEDIA/port.h264" 1080x1566 mkv \
 	gpu_cozme=0 kayit_gpu=0 kayit_bicim=2 kayit_cozunurluk=1080
 run_case land-h265 h265 1920x1080 30 "$MEDIA/land.h265" 1280x720 mov \
 	gpu_cozme=1 kayit_gpu=0 kayit_bicim=1 kayit_cozunurluk=720
-run_case land-h264-cpu h264 1920x1080 30 "$MEDIA/land.h264" 1920x1080 mp4 \
+CASE_LOCALNET=1 run_case land-h264-cpu h264 1920x1080 30 "$MEDIA/land.h264" 1920x1080 mp4 \
 	gpu_cozme=0 kayit_gpu=1 kayit_bicim=0 kayit_cozunurluk=0 sessiz=1
 
 # ---- the program with the real receiver: it must listen; on macOS also be seen through Bonjour
@@ -188,7 +201,7 @@ echo "=== real receiver"
 dir=$WORK/real
 rm -rf "$dir"
 mkdir -p "$dir/videos"
-echo "kayit_klasoru=$dir/videos" >"$dir/ayarlar.txt"
+printf 'surum=5\nkayit_klasoru=%s\n' "$dir/videos" >"$dir/ayarlar.txt"
 RELIOS_TEST_LISTEN=12 "$APPEXE" --test "$dir" "$RECV" >"$dir/output.txt" 2>&1 &
 app_pid=$!
 for i in $(seq 1 100); do
@@ -213,6 +226,11 @@ log=$dir/log.txt
 grep -q "receiver listening" "$log" && ok "real receiver: $(grep -o 'receiver listening.*' "$log" | head -1)" ||
 	fail "real receiver: it did not listen"
 grep -q "receiver key made (ok)" "$log" && ok "real receiver: its key was made" || fail "real receiver: no key"
+if [ "$(uname)" = Darwin ]; then
+	# (Bonjour's own answer, read by the receiver: macOS confirmed both names)
+	grep -q "Bonjour: announced as" "$log" && ok "real receiver: $(grep -o 'Bonjour: announced as.*' "$log" | head -1)" ||
+		fail "real receiver: Bonjour did not confirm the announcement"
+fi
 if grep -qE "ERROR: AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)" "$dir/output.txt"; then
 	fail "real receiver: a sanitizer report:"
 	grep -E -A30 "ERROR: AddressSanitizer|runtime error:" "$dir/output.txt" | head -60

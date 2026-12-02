@@ -730,6 +730,11 @@ int main(int argc, char **argv)
 	bool announced = visible;
 	uint64_t started = steady_ms(), last_turn = started, checked = started, retry_at = 0;
 	int changed_checks = 0, announce_failures = 0;
+#ifdef __APPLE__
+	uint64_t bonjour_at = 0;
+	bool localnet_denied = false;
+	int bonjour_failures = 0;
+#endif
 
 	for (;;) {
 		if (quit_requested)
@@ -768,6 +773,39 @@ int main(int argc, char **argv)
 				send_text(RA_MSG_STATUS, "hidden 0");
 			}
 		}
+#ifdef __APPLE__
+		if (turn - bonjour_at >= 250) {
+			/* Bonjour's answers. On macOS 15 and later the first announcement brings up the local network alert;
+			 * until the user allows it (there, or later in System Settings), no device finds the receiver: the
+			 * program says so in its window. */
+			bonjour_at = turn;
+			char what[700];
+			switch (dnssd_bonjour_check(dnssd, what, (int)sizeof(what))) {
+			case DNSSD_BONJOUR_ANNOUNCED:
+				log_line("[info] Bonjour: %s", what);
+				bonjour_failures = 0;
+				if (localnet_denied) {
+					localnet_denied = false;
+					send_text(RA_MSG_STATUS, "localnet allowed");
+				}
+				break;
+			case DNSSD_BONJOUR_DENIED:
+				if (!localnet_denied) {
+					localnet_denied = true;
+					log_line("[warning] Bonjour: %s (System Settings > Privacy & Security > Local Network): no "
+						 "device finds the receiver; asked again every 3 s", what);
+					send_text(RA_MSG_STATUS, "localnet denied");
+				}
+				break;
+			case DNSSD_BONJOUR_FAILED:
+				if (bonjour_failures++ % 20 == 0)
+					log_line("[warning] Bonjour: %s; asked again every 3 s", what);
+				break;
+			default:
+				break;
+			}
+		}
+#endif
 		if (announced && connections <= 0 && turn - checked > 3000) {
 			/* The announcement carries the address the computer had when the receiver started. If the network
 			 * came up only later (a start with Windows), or is another one now, no device can connect: the

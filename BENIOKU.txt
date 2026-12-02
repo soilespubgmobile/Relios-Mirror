@@ -21,8 +21,9 @@ MAC (Apple çipli ve Intel; macOS 13 ve sonrası)
    Sistem Ayarları > Gizlilik ve Güvenlik > aşağıda "Relios Mirror" için "Yine de Aç". (Ya da Terminal'de:
    xattr -dr com.apple.quarantine "/Applications/Relios Mirror.app")
 3. macOS "yerel ağdaki aygıtları bulmak" için izin sorarsa "İzin Ver" deyin; güvenlik duvarı açıksa alıcının
-   bağlantı kabul etmesine de izin verin. İzin verilmezse iPad bağlanamaz (sonradan: Sistem Ayarları >
-   Gizlilik ve Güvenlik > Yerel Ağ > Relios Mirror).
+   bağlantı kabul etmesine de izin verin. İzin verilmezse iPad, Relios Mirror'ı listede göremez; pencerede sarı
+   bir uyarı çıkar. Sonradan: Sistem Ayarları > Gizlilik ve Güvenlik > Yerel Ağ > Relios Mirror'ı açın; program
+   birkaç saniye içinde kendiliğinden devam eder (yeniden başlatmak gerekmez).
 4. iPad ile Mac aynı ağda olsun. iPad'de Denetim Merkezi > Ekran Yansıtma > "Relios Mirror".
    (Listede Mac'in kendi adı da görünebilir: o, macOS'un kendi AirPlay Alıcısıdır. Relios Mirror ondan ayrı
    portları kullanır; ikisi çakışmaz.)

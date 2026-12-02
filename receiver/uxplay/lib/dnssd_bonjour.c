@@ -10,10 +10,12 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 
 #include <dns_sd.h>
 
@@ -23,16 +25,41 @@
 #include "utils.h"
 
 #define TXT_BYTES 1024
+#define POLICY_DENIED (-65570) /* kDNSServiceErr_PolicyDenied: macOS's local network privacy (not allowed, or not
+                                  yet answered) */
+#define RETRY_MS 3000
+
+/* one announced service, and what Bonjour answered about it */
+typedef struct {
+    DNSServiceRef ref;
+    int wanted;         /* to be announced (between register and unregister) */
+    const char *name;
+    const char *type;
+    TXTRecordRef *txt;
+    unsigned short port;
+    int error;          /* the last error Bonjour gave (0: none since it was asked) */
+    int done;           /* Bonjour announced the name */
+    int news;           /* an answer not yet reported */
+    uint64_t asked_at;  /* when it was last asked for (ms) */
+    char given[256];    /* the name announced (another one, should a device on the network already use it) */
+} service_t;
 
 typedef struct dnssd_private_s {
-    DNSServiceRef raop_ref;
-    DNSServiceRef airplay_ref;
+    service_t raop;
+    service_t airplay;
     TXTRecordRef raop_txt;
     TXTRecordRef airplay_txt;
     unsigned char raop_buf[TXT_BYTES];
     unsigned char airplay_buf[TXT_BYTES];
     char raop_name[256];
 } dnssd_private_t;
+
+static uint64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t) t.tv_sec * 1000u + (uint64_t) t.tv_nsec / 1000000u;
+}
 
 /* the IPv4 address the iPad will most likely reach: a private one on a running, non-virtual interface (for the log) */
 static uint32_t default_ipv4(void)
@@ -151,6 +178,12 @@ dnssd_private_init(dnssd_t *dnssd_public, int *error)
     }
     TXTRecordCreate(&dnssd->raop_txt, sizeof(dnssd->raop_buf), dnssd->raop_buf);
     TXTRecordCreate(&dnssd->airplay_txt, sizeof(dnssd->airplay_buf), dnssd->airplay_buf);
+    dnssd->raop.name = dnssd->raop_name;
+    dnssd->raop.type = "_raop._tcp";
+    dnssd->raop.txt = &dnssd->raop_txt;
+    dnssd->airplay.name = dnssd_public->name;
+    dnssd->airplay.type = "_airplay._tcp";
+    dnssd->airplay.txt = &dnssd->airplay_txt;
     return (void *) dnssd;
 }
 
@@ -161,33 +194,85 @@ dnssd_private_destroy(void *private)
     if (!dnssd) {
         return;
     }
-    if (dnssd->raop_ref) {
-        DNSServiceRefDeallocate(dnssd->raop_ref);
+    if (dnssd->raop.ref) {
+        DNSServiceRefDeallocate(dnssd->raop.ref);
     }
-    if (dnssd->airplay_ref) {
-        DNSServiceRefDeallocate(dnssd->airplay_ref);
+    if (dnssd->airplay.ref) {
+        DNSServiceRefDeallocate(dnssd->airplay.ref);
     }
     TXTRecordDeallocate(&dnssd->raop_txt);
     TXTRecordDeallocate(&dnssd->airplay_txt);
     free(dnssd);
 }
 
-/* (no callback: the name is the receiver's own, and Bonjour renames it by itself should another device use it) */
-static int register_service(DNSServiceRef *ref, const char *name, const char *type, unsigned short port,
-                            TXTRecordRef *txt)
+/* Bonjour's answer: the name is announced (possibly another one, should a device on the network already use it:
+ * Bonjour renames by itself), or an error. kDNSServiceErr_PolicyDenied comes when macOS's local network privacy
+ * has not allowed this program (yet): the alert is then on the screen, or the user said no. */
+static void DNSSD_API register_reply(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceErrorType error,
+                                     const char *name, const char *type, const char *domain, void *context)
 {
-    if (*ref) {
-        DNSServiceRefDeallocate(*ref);
-        *ref = NULL;
+    service_t *s = (service_t *) context;
+    (void) ref;
+    (void) type;
+    (void) domain;
+    if (error == kDNSServiceErr_NoError && !(flags & kDNSServiceFlagsAdd)) {
+        return; /* (a wide-area name taken back: not the announcement on this network) */
     }
-    DNSServiceErrorType e = DNSServiceRegister(ref, 0, kDNSServiceInterfaceIndexAny, name, type, NULL, NULL,
-                                               htons(port), TXTRecordGetLength(txt), TXTRecordGetBytesPtr(txt),
-                                               NULL, NULL);
+    s->error = error;
+    s->done = error == kDNSServiceErr_NoError;
+    if (s->done) {
+        snprintf(s->given, sizeof(s->given), "%s", name ? name : "?");
+    }
+    s->news = 1;
+}
+
+static void service_stop(service_t *s)
+{
+    if (s->ref) {
+        DNSServiceRefDeallocate(s->ref); /* (Bonjour sends the goodbye) */
+        s->ref = NULL;
+    }
+    s->error = 0;
+    s->done = 0;
+    s->news = 0;
+}
+
+/* (asked of Bonjour, which answers later, in register_reply: an error that comes at once is kept as an answer
+ * too, and the service is asked for again in RETRY_MS, like one Bonjour refuses later) */
+static void service_start(service_t *s)
+{
+    service_stop(s);
+    s->wanted = 1;
+    s->given[0] = '\0';
+    s->asked_at = now_ms();
+    DNSServiceErrorType e = DNSServiceRegister(&s->ref, 0, kDNSServiceInterfaceIndexAny, s->name, s->type, NULL, NULL,
+                                               htons(s->port), TXTRecordGetLength(s->txt),
+                                               TXTRecordGetBytesPtr(s->txt), register_reply, s);
     if (e != kDNSServiceErr_NoError) {
-        *ref = NULL;
-        return -1;
+        s->ref = NULL;
+        s->error = e;
+        s->news = 1;
     }
-    return 0;
+}
+
+/* Bonjour's answers for one service, read without waiting */
+static void service_read(service_t *s)
+{
+    for (int i = 0; s->ref && i < 8; i++) {
+        struct pollfd p = {DNSServiceRefSockFD(s->ref), POLLIN, 0};
+        if (p.fd < 0 || poll(&p, 1, 0) <= 0) {
+            return;
+        }
+        DNSServiceErrorType e = DNSServiceProcessResult(s->ref);
+        if (e != kDNSServiceErr_NoError) {
+            /* (the connection to Bonjour broke, e.g. mDNSResponder started anew: asked for again later) */
+            DNSServiceRefDeallocate(s->ref);
+            s->ref = NULL;
+            s->error = e;
+            s->done = 0;
+            s->news = 1;
+        }
+    }
 }
 
 int
@@ -198,7 +283,9 @@ dnssd_register_raop(dnssd_t *dnssd_public, unsigned short port)
     if (build_raop_txt(dnssd_public)) {
         return -1;
     }
-    return register_service(&dnssd->raop_ref, dnssd->raop_name, "_raop._tcp", port, &dnssd->raop_txt);
+    dnssd->raop.port = port;
+    service_start(&dnssd->raop);
+    return 0;
 }
 
 int
@@ -209,7 +296,67 @@ dnssd_register_airplay(dnssd_t *dnssd_public, unsigned short port)
     if (build_airplay_txt(dnssd_public)) {
         return -1;
     }
-    return register_service(&dnssd->airplay_ref, dnssd_public->name, "_airplay._tcp", port, &dnssd->airplay_txt);
+    dnssd->airplay.port = port;
+    service_start(&dnssd->airplay);
+    return 0;
+}
+
+int
+dnssd_bonjour_check(dnssd_t *dnssd_public, char *text, int size)
+{
+    dnssd_private_t *dnssd = (dnssd_private_t *) dnssd_public->dnssd_private;
+    service_t *all[2] = {&dnssd->airplay, &dnssd->raop};
+    int news = 0, denied = 0, error = 0, done = 0;
+    const char *failed = NULL;
+    uint64_t now = now_ms();
+
+    if (size > 0) {
+        text[0] = '\0';
+    }
+    for (int i = 0; i < 2; i++) {
+        service_t *s = all[i];
+        if (!s->wanted) {
+            continue;
+        }
+        service_read(s);
+        if (s->news) {
+            news = 1;
+            s->news = 0;
+        }
+        if (s->done) {
+            done++;
+        } else if (s->error == POLICY_DENIED) {
+            denied = 1;
+        } else if (s->error) {
+            error = s->error;
+            failed = s->type;
+        }
+    }
+    /* what Bonjour refused or lost is asked for again, until it works (e.g. once the user allows local network
+     * access in System Settings) */
+    for (int i = 0; i < 2; i++) {
+        service_t *s = all[i];
+        if (s->wanted && !s->done && (s->error || !s->ref) && now - s->asked_at >= RETRY_MS) {
+            service_start(s);
+        }
+    }
+    if (!news) {
+        return DNSSD_BONJOUR_SAME;
+    }
+    if (denied) {
+        snprintf(text, (size_t) size, "macOS's local network privacy has not allowed the announcement");
+        return DNSSD_BONJOUR_DENIED;
+    }
+    if (failed) {
+        snprintf(text, (size_t) size, "%s not announced, error %d", failed, error);
+        return DNSSD_BONJOUR_FAILED;
+    }
+    if (done == 2) {
+        snprintf(text, (size_t) size, "announced as \"%s\" (_airplay._tcp) and \"%s\" (_raop._tcp), port %u",
+                 dnssd->airplay.given, dnssd->raop.given, (unsigned) dnssd->airplay.port);
+        return DNSSD_BONJOUR_ANNOUNCED;
+    }
+    return DNSSD_BONJOUR_SAME; /* (the other one is still on its way) */
 }
 
 const char *
@@ -232,9 +379,9 @@ void
 dnssd_unregister_raop(dnssd_t *dnssd_public)
 {
     dnssd_private_t *dnssd = (dnssd_private_t *) dnssd_public->dnssd_private;
-    if (dnssd && dnssd->raop_ref) {
-        DNSServiceRefDeallocate(dnssd->raop_ref); /* (Bonjour sends the goodbye) */
-        dnssd->raop_ref = NULL;
+    if (dnssd) {
+        service_stop(&dnssd->raop);
+        dnssd->raop.wanted = 0;
     }
 }
 
@@ -242,9 +389,9 @@ void
 dnssd_unregister_airplay(dnssd_t *dnssd_public)
 {
     dnssd_private_t *dnssd = (dnssd_private_t *) dnssd_public->dnssd_private;
-    if (dnssd && dnssd->airplay_ref) {
-        DNSServiceRefDeallocate(dnssd->airplay_ref);
-        dnssd->airplay_ref = NULL;
+    if (dnssd) {
+        service_stop(&dnssd->airplay);
+        dnssd->airplay.wanted = 0;
     }
 }
 

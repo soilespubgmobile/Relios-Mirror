@@ -71,6 +71,8 @@ extern char **environ;
 #define APP_NAME "Relios Mirror"
 #define RECEIVER_NAME "Relios Mirror" /* what the iPad shows in Screen Mirroring */
 #define CONFIG_FOLDER "ReliosMirror"
+/* (macOS: the local network permission, asked for by the receiver's first announcement) */
+#define LOCALNET_TEXT "macOS yerel ağ izni vermedi: Sistem Ayarları > Gizlilik ve Güvenlik > Yerel Ağ > " APP_NAME "'ı açın"
 
 #ifdef _WIN32
 #define RECEIVER_EXE "relios-airplay-receiver.exe"
@@ -174,6 +176,7 @@ static struct {
 	bool strict_now;     /* the running receiver is in the AppContainer */
 	Uint32 strict_since; /* (SDL ticks) since when */
 	SDL_atomic_t listened; /* the running receiver has said "listening" (it started fully) */
+	SDL_atomic_t localnet_denied; /* (macOS) the receiver's announcement waits for the local network permission */
 	char custom_folder[1024]; /* where recordings go, if chosen */
 	SDL_atomic_t fit169; /* a landscape picture is spread to 16:9 (window, recording, virtual camera) */
 	bool rec_gpu;   /* record with the graphics card's encoder */
@@ -609,9 +612,13 @@ static void load_settings(void)
 		} else if (sscanf(line, "bagliyken_gizle=%d", &a) == 1) {
 			A.hide_connected = a != 0;
 		} else if (sscanf(line, "usb_kablolu=%d", &a) == 1) {
-			A.usb_on = a != 0;
+#ifdef _WIN32
+			A.usb_on = a != 0; /* (wired mirroring: Windows only) */
+#endif
 		} else if (sscanf(line, "hizli_sarj=%d", &a) == 1) {
+#ifdef _WIN32
 			A.fast_charge = a != 0;
+#endif
 		} else if (sscanf(line, "siki_koruma=%d", &a) == 1) {
 #ifdef _WIN32
 			A.strict_on = a != 0;
@@ -1803,7 +1810,7 @@ static void handle_status(const char *text)
 	if (!strncmp(text, "integrity", 9)) {
 		app_log("receiver %s", text);
 	} else if (!strncmp(text, "listening", 9)) {
-		app_log("receiver listening (%s)", text + 9);
+		app_log("receiver listening (%s)", text + 9 + (text[9] == ' '));
 		SDL_AtomicSet(&A.listened, 1);
 		set_state(MIRROR_LISTENING);
 	} else if (!strncmp(text, "client", 6)) {
@@ -1847,6 +1854,22 @@ static void handle_status(const char *text)
 		A.hidden_at = hidden ? (SDL_GetTicks() | 1) : 0;
 		SDL_UnlockMutex(A.mutex);
 		push_event(EV_STATE);
+	} else if (!strncmp(text, "localnet", 8)) {
+		/* (macOS 15 and later) the receiver's first announcement brought up macOS's local network alert: until
+		 * it is allowed (there, or later in System Settings), no device finds the receiver */
+		bool denied = strstr(text, "denied") != NULL;
+		SDL_AtomicSet(&A.localnet_denied, denied ? 1 : 0);
+		if (denied) {
+			app_log("macOS has not allowed local network access (yet): no device finds the receiver; System "
+				"Settings > Privacy & Security > Local Network > " APP_NAME);
+			set_notice(LOCALNET_TEXT, false);
+			SDL_LockMutex(A.mutex);
+			A.notice_until = SDL_GetTicks() + 30000;
+			SDL_UnlockMutex(A.mutex);
+		} else {
+			app_log("macOS allowed local network access: the receiver is announced");
+			set_notice("Yerel ağ izni verildi: Apple cihazları artık " RECEIVER_NAME "'ı görebilir", false);
+		}
 	} else if (!strncmp(text, "pairing_failed", 14)) {
 		app_log("a pairing with a wrong or missing code was refused (%s)", text + 14);
 	} else if (!strncmp(text, "pairing_off", 11)) {
@@ -2279,6 +2302,7 @@ static void session_start(void)
 	 * an AppContainer, or, where that cannot be used, as without it) */
 	A.strict_now = false;
 	SDL_AtomicSet(&A.listened, 0);
+	SDL_AtomicSet(&A.localnet_denied, 0);
 	if (A.strict_on && !A.strict_broken) {
 		/* (if it then ends, or does not listen within 15 s, before it listens: see the window loop) */
 		if (!proc_strict_prepare(A.exe, "receiver-key.pem"))
@@ -2352,7 +2376,9 @@ static void status_text(char *status, size_t size)
 		snprintf(status, size, "Başlatılıyor…");
 		break;
 	case MIRROR_LISTENING:
-		if (A.net_private == 0)
+		if (SDL_AtomicGet(&A.localnet_denied))
+			snprintf(status, size, "%s", LOCALNET_TEXT);
+		else if (A.net_private == 0)
 			snprintf(status, size, "Bu ağ Windows'ta \"Özel\" değil: güvenlik için iPad bağlanamaz (ev ağınızsa "
 					       "Windows'ta bu ağı \"Özel ağ\" yapın)");
 		else
@@ -3006,13 +3032,18 @@ static void draw_idle(int ow, int oh)
 	}
 	y += size + A.font_px;
 	static const char *const lines[] = {APP_NAME, "iPhone / iPad  →  Denetim Merkezi  →  Ekran Yansıtma  →  " RECEIVER_NAME,
-					    "ya da kablolu: iPad'i USB ile takın, kilidini açın"};
-	for (int i = 0; i < (A.usb_on ? 3 : 2); i++) {
+					    "ya da kablolu: iPad'i USB ile takın, kilidini açın", LOCALNET_TEXT};
+	bool denied = SDL_AtomicGet(&A.localnet_denied) != 0;
+	for (int i = 0; i < 4; i++) {
+		if ((i == 2 && !A.usb_on) || (i == 3 && !denied))
+			continue;
 		struct text_entry *t = text_get(lines[i]);
 		if (!t)
 			continue;
 		if (i == 0)
 			SDL_SetTextureColorMod(t->tex, 0, 190, 145);
+		else if (i == 3)
+			SDL_SetTextureColorMod(t->tex, 240, 180, 70); /* (amber: something to do) */
 		else
 			SDL_SetTextureColorMod(t->tex, 150, 205, 190);
 		SDL_Rect dst = {(ow - t->w) / 2, y, t->w, t->h};

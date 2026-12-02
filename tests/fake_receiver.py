@@ -15,6 +15,8 @@ What it streams (environment):
     FAKE_FPS     pictures per second
     FAKE_AUDIO   ADTS AAC-LC, 44.1 kHz stereo (optional): one message per frame, compression type 4
     FAKE_LOG     a file for what it did (optional)
+    FAKE_LOCALNET  1: says first what the macOS receiver says while its local network permission is not given
+                   ("localnet denied"), then "localnet allowed"
 """
 import os
 import struct
@@ -122,6 +124,10 @@ def main():
 
     status('integrity level=test')
     status('listening port=47000')
+    if os.environ.get('FAKE_LOCALNET') == '1':
+        status('localnet denied')
+        time.sleep(0.4)
+        status('localnet allowed')
     time.sleep(0.5)
     status('client name=Test iPad model=iPad16,6')
     status('trusted new=0')

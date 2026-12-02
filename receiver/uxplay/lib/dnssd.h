@@ -93,6 +93,17 @@ DNSSD_API void dnssd_destroy(dnssd_t *dnssd);
 DNSSD_API unsigned int dnssd_ipv4(dnssd_t *dnssd);
 DNSSD_API int dnssd_address_changed(dnssd_t *dnssd);
 
+#ifdef __APPLE__
+/* RELIOS (macOS, dnssd_bonjour.c): Bonjour's answers about the announcement, read without waiting (call it now and
+ * then); a service Bonjour refused or lost is asked for again every 3 s, until it works. Returns one of these, and
+ * describes it in text: */
+#define DNSSD_BONJOUR_SAME      0 /* nothing new */
+#define DNSSD_BONJOUR_ANNOUNCED 1 /* both names are announced */
+#define DNSSD_BONJOUR_DENIED    2 /* macOS's local network privacy has not allowed it (the alert is up, or "no") */
+#define DNSSD_BONJOUR_FAILED    3 /* another error */
+DNSSD_API int dnssd_bonjour_check(dnssd_t *dnssd, char *text, int size);
+#endif
+
 /* p2p support (macOS only) */
 #if defined(__APPLE__) && defined(UXPLAY_HAVE_APPLE_P2P)
 DNSSD_API void dnssd_set_peer_to_peer(dnssd_t *dnssd, int enabled);
