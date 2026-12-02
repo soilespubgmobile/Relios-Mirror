@@ -732,7 +732,7 @@ int main(int argc, char **argv)
 	int changed_checks = 0, announce_failures = 0;
 #ifdef __APPLE__
 	uint64_t bonjour_at = 0;
-	bool localnet_denied = false;
+	const char *localnet = "allowed"; /* what the program was last told: "allowed", "waiting" or "denied" */
 	int bonjour_failures = 0;
 #endif
 
@@ -780,22 +780,23 @@ int main(int argc, char **argv)
 			 * program says so in its window. */
 			bonjour_at = turn;
 			char what[700];
+			const char *now_localnet = localnet;
 			switch (dnssd_bonjour_check(dnssd, what, (int)sizeof(what))) {
 			case DNSSD_BONJOUR_ANNOUNCED:
 				log_line("[info] Bonjour: %s", what);
 				bonjour_failures = 0;
-				if (localnet_denied) {
-					localnet_denied = false;
-					send_text(RA_MSG_STATUS, "localnet allowed");
-				}
+				now_localnet = "allowed";
+				break;
+			case DNSSD_BONJOUR_WAITING:
+				log_line("[info] Bonjour: %s", what);
+				if (strcmp(localnet, "denied"))
+					now_localnet = "waiting";
 				break;
 			case DNSSD_BONJOUR_DENIED:
-				if (!localnet_denied) {
-					localnet_denied = true;
+				if (strcmp(localnet, "denied"))
 					log_line("[warning] Bonjour: %s (System Settings > Privacy & Security > Local Network): no "
 						 "device finds the receiver; asked again every 3 s", what);
-					send_text(RA_MSG_STATUS, "localnet denied");
-				}
+				now_localnet = "denied";
 				break;
 			case DNSSD_BONJOUR_FAILED:
 				if (bonjour_failures++ % 20 == 0)
@@ -803,6 +804,10 @@ int main(int argc, char **argv)
 				break;
 			default:
 				break;
+			}
+			if (strcmp(now_localnet, localnet)) {
+				localnet = now_localnet;
+				send_text(RA_MSG_STATUS, "localnet %s", localnet);
 			}
 		}
 #endif

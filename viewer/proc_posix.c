@@ -1,6 +1,7 @@
 /*
- * Relios Mirror: starting the receiver program on Linux (for checks; see proc.h). No sandbox here.
+ * Relios Mirror: starting the receiver program on macOS and Linux (see proc.h). No sandbox here.
  */
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +48,12 @@ struct proc *proc_start(const char *exe, const char *args, enum proc_box box)
 	int in[2], out[2], err[2];
 	if (pipe(in) || pipe(out) || pipe(err))
 		return NULL;
+	/* (none of these goes on to other programs started later, e.g. macOS's folder dialog: a copy of the receiver's
+	 * standard input there would keep it from seeing its end; the receiver's own 0, 1 and 2 are made by dup2,
+	 * without this flag) */
+	int all[6] = {in[0], in[1], out[0], out[1], err[0], err[1]};
+	for (int i = 0; i < 6; i++)
+		fcntl(all[i], F_SETFD, FD_CLOEXEC);
 	char *copy = strdup(args ? args : "");
 	char *argv[MAX_ARGS];
 	split_args(exe, args, copy, argv);

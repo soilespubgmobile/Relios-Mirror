@@ -50,6 +50,16 @@ plutil -extract NSBonjourServices json -o - "$APP/Contents/Info.plist" | grep -q
 	echo "ok   NSBonjourServices has _airplay._tcp" || { echo "FAIL NSBonjourServices"; bad=1; }
 [ -f "$APP/Contents/Resources/app.icns" ] && [ -f "$APP/Contents/Resources/logo.bmp" ] &&
 	echo "ok   icon and logo" || { echo "FAIL icon or logo missing"; bad=1; }
+# the folder dialog's AppleScript (viewer/main.c, folder_dialog; the dialog itself waits for a person): it compiles,
+# and its "activate" runs
+if osacompile -o "$WORK/folder.scpt" -e 'activate' -e 'POSIX path of (choose folder with prompt "Kayıtların ve ekran görüntülerinin kaydedileceği klasörü seçin")' >"$WORK/osacompile.txt" 2>&1 &&
+	[ "$(osascript -e 'activate' -e 'return "ok"' 2>>"$WORK/osacompile.txt")" = ok ]; then
+	echo "ok   the folder dialog's AppleScript compiles, and its \"activate\" runs"
+else
+	echo "FAIL the folder dialog's AppleScript:"
+	cat "$WORK/osacompile.txt"
+	bad=1
+fi
 result "the app" $bad
 
 section "2. The program's self-test ($HOST)"

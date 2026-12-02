@@ -127,6 +127,23 @@ for f in "$APP/Contents/MacOS/"*; do
 done
 test $bad = 0
 
+step "Checks: both halves hold the same codecs (only the $HOST_ARCH half runs here)"
+codecs() { # <arch>: FFmpeg's decoders, encoders, hardware decoders, parsers and muxers built into the program
+	nm -arch "$1" -U "$APP/Contents/MacOS/ReliosMirror" | awk '{print $NF}' |
+		{ grep -E '^_ff_[a-z0-9_]+_(decoder|encoder|hwaccel|parser|muxer)$' || true; } | sort -u
+}
+codecs arm64 >"$WORK/codecs-arm64.txt"
+codecs x86_64 >"$WORK/codecs-x86_64.txt"
+tr '\n' ' ' <"$WORK/codecs-arm64.txt"
+echo
+diff "$WORK/codecs-arm64.txt" "$WORK/codecs-x86_64.txt"
+for want in _ff_h264_decoder _ff_hevc_decoder _ff_aac_decoder _ff_h264_videotoolbox_hwaccel \
+	_ff_hevc_videotoolbox_hwaccel _ff_h264_videotoolbox_encoder _ff_libx264_encoder _ff_aac_encoder _ff_png_encoder \
+	_ff_mp4_muxer _ff_mov_muxer _ff_matroska_muxer; do
+	grep -qx "$want" "$WORK/codecs-arm64.txt" || { echo "the arm64 half has no $want"; exit 1; }
+done
+echo "both halves: the same $(wc -l <"$WORK/codecs-arm64.txt" | tr -d ' ') codecs"
+
 step "Signing (ad hoc)"
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/relios-airplay-receiver"
 codesign --force --sign - --timestamp=none "$APP"

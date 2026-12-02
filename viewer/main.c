@@ -72,7 +72,11 @@ extern char **environ;
 #define RECEIVER_NAME "Relios Mirror" /* what the iPad shows in Screen Mirroring */
 #define CONFIG_FOLDER "ReliosMirror"
 /* (macOS: the local network permission, asked for by the receiver's first announcement) */
-#define LOCALNET_TEXT "macOS yerel ağ izni vermedi: Sistem Ayarları > Gizlilik ve Güvenlik > Yerel Ağ > " APP_NAME "'ı açın"
+#define LOCALNET_ASKS "macOS yerel ağ izni istiyor: çıkan uyarıda \"İzin Ver\"e basın"
+#define LOCALNET_DENIED "macOS yerel ağ izni vermedi"
+#define LOCALNET_HOW "Sistem Ayarları > Gizlilik ve Güvenlik > Yerel Ağ > " APP_NAME "'ı açın"
+#define LOCALNET_ASKS_LINE LOCALNET_ASKS "  •  uyarı yoksa: " LOCALNET_HOW
+#define LOCALNET_DENIED_LINE LOCALNET_DENIED ": " LOCALNET_HOW
 
 #ifdef _WIN32
 #define RECEIVER_EXE "relios-airplay-receiver.exe"
@@ -92,7 +96,7 @@ enum app_state {
 	MIRROR_ERROR,
 };
 
-enum { EV_FRAME = 1, EV_STATE = 2, EV_ENDED = 3 };
+enum { EV_FRAME = 1, EV_STATE = 2, EV_ENDED = 3, EV_FOLDER = 4 };
 
 enum {
 	CMD_NONE = 0,
@@ -176,7 +180,8 @@ static struct {
 	bool strict_now;     /* the running receiver is in the AppContainer */
 	Uint32 strict_since; /* (SDL ticks) since when */
 	SDL_atomic_t listened; /* the running receiver has said "listening" (it started fully) */
-	SDL_atomic_t localnet_denied; /* (macOS) the receiver's announcement waits for the local network permission */
+	SDL_atomic_t localnet; /* (macOS) the receiver's announcement waits for the local network permission: 1 its
+				* alert is (most likely) on the screen, 2 it was refused */
 	char custom_folder[1024]; /* where recordings go, if chosen */
 	SDL_atomic_t fit169; /* a landscape picture is spread to 16:9 (window, recording, virtual camera) */
 	bool rec_gpu;   /* record with the graphics card's encoder */
@@ -1857,12 +1862,14 @@ static void handle_status(const char *text)
 	} else if (!strncmp(text, "localnet", 8)) {
 		/* (macOS 15 and later) the receiver's first announcement brought up macOS's local network alert: until
 		 * it is allowed (there, or later in System Settings), no device finds the receiver */
-		bool denied = strstr(text, "denied") != NULL;
-		SDL_AtomicSet(&A.localnet_denied, denied ? 1 : 0);
-		if (denied) {
-			app_log("macOS has not allowed local network access (yet): no device finds the receiver; System "
-				"Settings > Privacy & Security > Local Network > " APP_NAME);
-			set_notice(LOCALNET_TEXT, false);
+		int now = strstr(text, "denied") ? 2 : strstr(text, "waiting") ? 1 : 0;
+		SDL_AtomicSet(&A.localnet, now);
+		if (now) {
+			app_log(now == 2 ? "macOS has not allowed local network access: no device finds the receiver; System "
+					   "Settings > Privacy & Security > Local Network > " APP_NAME
+					 : "macOS asks for local network access (its alert waits for an answer): no device finds "
+					   "the receiver until then");
+			set_notice(now == 2 ? LOCALNET_DENIED_LINE : LOCALNET_ASKS_LINE, false);
 			SDL_LockMutex(A.mutex);
 			A.notice_until = SDL_GetTicks() + 30000;
 			SDL_UnlockMutex(A.mutex);
@@ -2302,7 +2309,7 @@ static void session_start(void)
 	 * an AppContainer, or, where that cannot be used, as without it) */
 	A.strict_now = false;
 	SDL_AtomicSet(&A.listened, 0);
-	SDL_AtomicSet(&A.localnet_denied, 0);
+	SDL_AtomicSet(&A.localnet, 0);
 	if (A.strict_on && !A.strict_broken) {
 		/* (if it then ends, or does not listen within 15 s, before it listens: see the window loop) */
 		if (!proc_strict_prepare(A.exe, "receiver-key.pem"))
@@ -2376,8 +2383,8 @@ static void status_text(char *status, size_t size)
 		snprintf(status, size, "Başlatılıyor…");
 		break;
 	case MIRROR_LISTENING:
-		if (SDL_AtomicGet(&A.localnet_denied))
-			snprintf(status, size, "%s", LOCALNET_TEXT);
+		if (SDL_AtomicGet(&A.localnet))
+			snprintf(status, size, "%s", SDL_AtomicGet(&A.localnet) == 2 ? LOCALNET_DENIED_LINE : LOCALNET_ASKS_LINE);
 		else if (A.net_private == 0)
 			snprintf(status, size, "Bu ağ Windows'ta \"Özel\" değil: güvenlik için iPad bağlanamaz (ev ağınızsa "
 					       "Windows'ta bu ağı \"Özel ağ\" yapın)");
@@ -3031,18 +3038,20 @@ static void draw_idle(int ow, int oh)
 		SDL_RenderCopy(A.ren, A.logo, NULL, &dst);
 	}
 	y += size + A.font_px;
-	static const char *const lines[] = {APP_NAME, "iPhone / iPad  →  Denetim Merkezi  →  Ekran Yansıtma  →  " RECEIVER_NAME,
-					    "ya da kablolu: iPad'i USB ile takın, kilidini açın", LOCALNET_TEXT};
-	bool denied = SDL_AtomicGet(&A.localnet_denied) != 0;
-	for (int i = 0; i < 4; i++) {
-		if ((i == 2 && !A.usb_on) || (i == 3 && !denied))
+	int localnet = SDL_AtomicGet(&A.localnet);
+	const char *const lines[] = {APP_NAME, "iPhone / iPad  →  Denetim Merkezi  →  Ekran Yansıtma  →  " RECEIVER_NAME,
+				     "ya da kablolu: iPad'i USB ile takın, kilidini açın",
+				     localnet == 2 ? LOCALNET_DENIED : LOCALNET_ASKS,
+				     localnet == 2 ? LOCALNET_HOW : "uyarı yoksa: " LOCALNET_HOW};
+	for (int i = 0; i < 5; i++) {
+		if ((i == 2 && !A.usb_on) || (i >= 3 && !localnet))
 			continue;
 		struct text_entry *t = text_get(lines[i]);
 		if (!t)
 			continue;
 		if (i == 0)
 			SDL_SetTextureColorMod(t->tex, 0, 190, 145);
-		else if (i == 3)
+		else if (i >= 3)
 			SDL_SetTextureColorMod(t->tex, 240, 180, 70); /* (amber: something to do) */
 		else
 			SDL_SetTextureColorMod(t->tex, 150, 205, 190);
@@ -3246,6 +3255,38 @@ static void open_video_folder(void)
 #endif
 }
 
+#ifdef __APPLE__
+/* macOS's own folder dialog, through AppleScript (a fixed script, nothing of the user's in it; "activate" brings
+ * the dialog in front of the window) */
+static int folder_dialog(void *dialog_open)
+{
+	FILE *p = popen("/usr/bin/osascript -e 'activate' -e 'POSIX path of (choose folder with prompt \"Kayıtların ve "
+			"ekran görüntülerinin kaydedileceği klasörü seçin\")' 2>/dev/null",
+			"r");
+	char folder[1024] = "";
+	if (p) {
+		if (!fgets(folder, sizeof(folder), p))
+			folder[0] = '\0';
+		pclose(p);
+	}
+	folder[strcspn(folder, "\r\n")] = '\0';
+	size_t len = strlen(folder);
+	if (len > 1 && folder[len - 1] == '/')
+		folder[len - 1] = '\0';
+	if (folder[0] == '/') {
+		SDL_Event e;
+		SDL_zero(e);
+		e.type = A.event_type;
+		e.user.code = EV_FOLDER;
+		e.user.data1 = SDL_strdup(folder);
+		if (!e.user.data1 || SDL_PushEvent(&e) != 1)
+			SDL_free(e.user.data1);
+	}
+	SDL_AtomicSet((SDL_atomic_t *)dialog_open, 0);
+	return 0;
+}
+#endif
+
 /* another folder for the recordings and screenshots (Windows' folder dialog) */
 static void choose_video_folder(void)
 {
@@ -3269,28 +3310,32 @@ static void choose_video_folder(void)
 	}
 	CoTaskMemFree(chosen);
 #elif defined(__APPLE__)
-	/* macOS's own folder dialog (through AppleScript: a fixed script, nothing of the user's in it) */
-	FILE *p = popen("/usr/bin/osascript -e 'POSIX path of (choose folder with prompt \"Kayıtların ve ekran "
-			"görüntülerinin kaydedileceği klasörü seçin\")' 2>/dev/null",
-			"r");
-	if (!p)
-		return;
-	char folder[1024] = "";
-	if (!fgets(folder, sizeof(folder), p))
-		folder[0] = '\0';
-	pclose(p);
-	folder[strcspn(folder, "\r\n")] = '\0';
-	size_t len = strlen(folder);
-	if (len > 1 && folder[len - 1] == '/')
-		folder[len - 1] = '\0';
-	if (folder[0] == '/') {
+	/* (in its own thread: the window goes on drawing the mirrored picture while the dialog is open; the choice
+	 * comes back as EV_FOLDER, see folder_chosen) */
+	static SDL_atomic_t dialog_open;
+	if (!SDL_AtomicCAS(&dialog_open, 0, 1))
+		return; /* (already open) */
+	SDL_Thread *t = SDL_CreateThread(folder_dialog, "folder dialog", &dialog_open);
+	if (t)
+		SDL_DetachThread(t);
+	else
+		SDL_AtomicSet(&dialog_open, 0);
+#endif
+}
+
+#ifdef __APPLE__
+/* the folder chosen in macOS's dialog, taken in the window's thread */
+static void folder_chosen(char *folder)
+{
+	if (folder && folder[0] == '/') {
 		snprintf(A.custom_folder, sizeof(A.custom_folder), "%s", folder);
 		find_video_folder();
 		save_settings();
 		set_notice("Kayıt yeri değişti  •  Klasörü açmak için tıklayın", true);
 	}
-#endif
+	SDL_free(folder);
 }
+#endif
 
 #ifdef _WIN32
 /* The camera's installer: relios-usb-kurucu.exe next to the program (see usbdriver.c), run with administrator rights
@@ -4505,6 +4550,11 @@ int main(int argc, char *argv[])
 						redraw = true;
 					} else if (e.user.code == EV_STATE) {
 						redraw = retitle = true;
+#ifdef __APPLE__
+					} else if (e.user.code == EV_FOLDER) {
+						folder_chosen(e.user.data1); /* (it frees it) */
+						redraw = true;
+#endif
 					} else if (e.user.code == EV_ENDED &&
 						   (int)(intptr_t)e.user.data1 == A.generation && A.proc) {
 						/* the receiver ended (the iPad left, or an error): a new one after a moment */

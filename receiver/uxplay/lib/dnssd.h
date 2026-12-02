@@ -101,6 +101,7 @@ DNSSD_API int dnssd_address_changed(dnssd_t *dnssd);
 #define DNSSD_BONJOUR_ANNOUNCED 1 /* both names are announced */
 #define DNSSD_BONJOUR_DENIED    2 /* macOS's local network privacy has not allowed it (the alert is up, or "no") */
 #define DNSSD_BONJOUR_FAILED    3 /* another error */
+#define DNSSD_BONJOUR_WAITING   4 /* no answer for 8 s: macOS's local network alert is (most likely) on the screen */
 DNSSD_API int dnssd_bonjour_check(dnssd_t *dnssd, char *text, int size);
 #endif
 

@@ -28,6 +28,7 @@
 #define POLICY_DENIED (-65570) /* kDNSServiceErr_PolicyDenied: macOS's local network privacy (not allowed, or not
                                   yet answered) */
 #define RETRY_MS 3000
+#define WAITING_MS 8000 /* Bonjour answers a registration within a few seconds; longer: the local network alert */
 
 /* one announced service, and what Bonjour answered about it */
 typedef struct {
@@ -40,6 +41,7 @@ typedef struct {
     int error;          /* the last error Bonjour gave (0: none since it was asked) */
     int done;           /* Bonjour announced the name */
     int news;           /* an answer not yet reported */
+    int waiting_told;   /* "no answer for WAITING_MS" reported */
     uint64_t asked_at;  /* when it was last asked for (ms) */
     char given[256];    /* the name announced (another one, should a device on the network already use it) */
 } service_t;
@@ -243,6 +245,7 @@ static void service_start(service_t *s)
 {
     service_stop(s);
     s->wanted = 1;
+    s->waiting_told = 0;
     s->given[0] = '\0';
     s->asked_at = now_ms();
     DNSServiceErrorType e = DNSServiceRegister(&s->ref, 0, kDNSServiceInterfaceIndexAny, s->name, s->type, NULL, NULL,
@@ -306,7 +309,7 @@ dnssd_bonjour_check(dnssd_t *dnssd_public, char *text, int size)
 {
     dnssd_private_t *dnssd = (dnssd_private_t *) dnssd_public->dnssd_private;
     service_t *all[2] = {&dnssd->airplay, &dnssd->raop};
-    int news = 0, denied = 0, error = 0, done = 0;
+    int news = 0, denied = 0, error = 0, done = 0, waiting = 0;
     const char *failed = NULL;
     uint64_t now = now_ms();
 
@@ -322,6 +325,10 @@ dnssd_bonjour_check(dnssd_t *dnssd_public, char *text, int size)
         if (s->news) {
             news = 1;
             s->news = 0;
+        }
+        if (s->ref && !s->done && !s->error && !s->waiting_told && now - s->asked_at >= WAITING_MS) {
+            s->waiting_told = 1; /* (once per registration) */
+            waiting = 1;
         }
         if (s->done) {
             done++;
@@ -341,6 +348,11 @@ dnssd_bonjour_check(dnssd_t *dnssd_public, char *text, int size)
         }
     }
     if (!news) {
+        if (waiting) {
+            snprintf(text, (size_t) size, "no answer for %d s (macOS's local network alert waits for the user)",
+                     WAITING_MS / 1000);
+            return DNSSD_BONJOUR_WAITING;
+        }
         return DNSSD_BONJOUR_SAME;
     }
     if (denied) {

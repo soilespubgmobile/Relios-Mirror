@@ -128,9 +128,10 @@ run_case() {
 	fi
 	if [ "${CASE_LOCALNET:-0}" = 1 ]; then
 		# (what the macOS receiver says while the local network permission is not given, then once it is)
-		grep -q "macOS has not allowed local network access" "$log" &&
+		grep -q "macOS asks for local network access" "$log" &&
+			grep -q "macOS has not allowed local network access" "$log" &&
 			grep -q "macOS allowed local network access" "$log" &&
-			ok "$name: the local network permission's \"not given\" and \"given\" were taken" ||
+			ok "$name: the local network permission's \"asked\", \"not given\" and \"given\" were taken" ||
 			fail "$name: the local network permission's messages were not taken"
 	fi
 
@@ -208,29 +209,53 @@ for i in $(seq 1 100); do
 	grep -q "receiver listening" "$dir/log.txt" 2>/dev/null && break
 	sleep 0.2
 done
+bonjour=
 if [ "$(uname)" = Darwin ] && [ -n "${BONJOUR_CHECK:-}" ]; then
 	sleep 1
 	"$BONJOUR_CHECK" "Relios Mirror" 47000 6 >"$dir/bonjour.txt" 2>&1
 	bonjour=$?
 	sed 's/^/     /' "$dir/bonjour.txt"
-	case $bonjour in
-	0) ok "real receiver: seen through Bonjour as an iPad sees it (name, port 47000, TXT records)" ;;
-	2) warn "real receiver: Bonjour does not work on this computer (its own control service not seen): not checked" ;;
-	*) fail "real receiver: not seen through Bonjour as it should be" ;;
-	esac
 fi
 wait $app_pid
 code=$?
 log=$dir/log.txt
+if [ "$(uname)" = Darwin ]; then
+	echo "     the receiver's lines and the local network permission in the log:"
+	grep -E "receiver: |local network" "$log" | sed 's/^/       /' | head -40
+	# macOS 15 and later ask the user before a program in an app may use the local network (Bonjour too); on a
+	# computer where no one answers that alert, the announcement waits: not this program's fault, not checkable
+	localnet_asked=
+	grep -qE "macOS (asks for|has not allowed) local network access" "$log" && localnet_asked=1
+	if [ -n "$bonjour" ]; then
+		case $bonjour in
+		0) ok "real receiver: seen through Bonjour as an iPad sees it (name, port 47000, TXT records)" ;;
+		2) warn "real receiver: Bonjour does not work on this computer (its own control service not seen): not checked" ;;
+		*) if [ -n "$localnet_asked" ]; then
+			warn "real receiver: not seen through Bonjour: macOS waits for someone to allow local network access"
+		else
+			fail "real receiver: not seen through Bonjour as it should be"
+		fi ;;
+		esac
+	fi
+	# (Bonjour's own answer, read by the receiver: macOS confirmed both names)
+	if grep -q "Bonjour: announced as" "$log"; then
+		ok "real receiver: $(grep -o 'Bonjour: announced as.*' "$log" | head -1)"
+	elif [ -n "$localnet_asked" ]; then
+		warn "real receiver: macOS asks someone to allow local network access, and no one does on this computer:" \
+			"the announcement waits (the program said so in its window); the same code outside an app is checked"
+	else
+		fail "real receiver: Bonjour did not confirm the announcement"
+	fi
+	if ! grep -q "Bonjour: announced as" "$log"; then
+		echo "     what macOS logged about it (nehelper, mDNSResponder):"
+		log show --last 3m --style compact --predicate 'process == "nehelper" OR (process == "mDNSResponder" AND (eventMessage CONTAINS[c] "relios" OR eventMessage CONTAINS[c] "policy" OR eventMessage CONTAINS[c] "trust"))' 2>&1 |
+			tail -40 | sed 's/^/       /'
+	fi
+fi
 [ "$code" = 0 ] && ok "real receiver: the program ended well (exit 0)" || fail "real receiver: exit code $code"
 grep -q "receiver listening" "$log" && ok "real receiver: $(grep -o 'receiver listening.*' "$log" | head -1)" ||
 	fail "real receiver: it did not listen"
 grep -q "receiver key made (ok)" "$log" && ok "real receiver: its key was made" || fail "real receiver: no key"
-if [ "$(uname)" = Darwin ]; then
-	# (Bonjour's own answer, read by the receiver: macOS confirmed both names)
-	grep -q "Bonjour: announced as" "$log" && ok "real receiver: $(grep -o 'Bonjour: announced as.*' "$log" | head -1)" ||
-		fail "real receiver: Bonjour did not confirm the announcement"
-fi
 if grep -qE "ERROR: AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)" "$dir/output.txt"; then
 	fail "real receiver: a sanitizer report:"
 	grep -E -A30 "ERROR: AddressSanitizer|runtime error:" "$dir/output.txt" | head -60
