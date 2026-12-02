@@ -1108,12 +1108,13 @@ static void rec_audio(const float *samples, int frames, int rate, int channels, 
 				follows = true;
 			}
 		}
-		if (!R.audio_started || t - R.next_apts > (follows ? 44100 * 3 : 44100 / 5))
+		bool by_clock = !R.audio_started || t - R.next_apts > (follows ? 44100 * 3 : 44100 / 5);
+		if (by_clock)
 			R.next_apts = t > R.next_apts ? t : R.next_apts;
 		if (R.audio_started && R.next_apts != before && R.sound_moves++ < 5)
-			app_log("recording: the sound moves on %.2f s (%s; rtp %s)", (double)(R.next_apts - before) / 44100.0,
-				follows ? "the sender left it out" : "by the clock",
-				rtp < 0 ? "none" : !R.rtp_known ? "first" : "jumped");
+			app_log("recording: the sound moves on %.2f s (%s)", (double)(R.next_apts - before) / 44100.0,
+				!by_clock ? "the sender left that out" :
+				follows ? "it came over 3 s late: by the clock" : "a gap: by the clock");
 		/* Sound ahead of the clock: more of it came than time passed (what had waited somewhere, at the sender or
 		 * on the way, came all at once; the picture, placed by when it came, lost that stretch). It is left out
 		 * here too, from 0.25 s ahead until it is back with the picture. */

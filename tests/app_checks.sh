@@ -34,6 +34,12 @@ warn() {
 	echo "warn $*"
 	warnings=$((warnings + 1))
 }
+# a check of timing (the recording's length, the sound's end, a still picture): with RELAXED_TIMING=1 (a build that
+# runs many times slower, e.g. with AddressSanitizer on a small virtual Mac, cannot keep up with the pictures) only
+# a warning; its own checks (memory, undefined behaviour, the rest) stay as they are
+timing() {
+	if [ "${RELAXED_TIMING:-0}" = 1 ]; then warn "$* (timing, not judged in this build)"; else fail "$*"; fi
+}
 
 # ---- the test pictures and sound (moving test patterns, a tone in each ear; no B-frames, as an iPad sends)
 make_media() {
@@ -195,20 +201,20 @@ print((s(sys.argv[2]) - s(sys.argv[1])) % 86400)" "$on" "$off" 2>/dev/null || ec
 			"${dur:-0}" "$was_on" 2>/dev/null; then
 			ok "$name: recording: $dur s (on for about $was_on s)"
 		else
-			fail "$name: recording: $dur s (on for about $was_on s)"
+			timing "$name: recording: $dur s (on for about $was_on s)"
 		fi
 		# the sound ends with the picture (it was not pushed later by sound that came late, nor cut short)
 		local vend aend
-		vend=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g | tail -1)
-		aend=$(ffprobe -v error -select_streams a:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g | tail -1)
+		vend=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$file" | cut -d, -f1 | sort -g | tail -1)
+		aend=$(ffprobe -v error -select_streams a:0 -show_entries packet=pts_time -of csv=p=0 "$file" | cut -d, -f1 | sort -g | tail -1)
 		if python3 -c "import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) < 0.5 else 1)" \
 			"${vend:-0}" "${aend:-99}" 2>/dev/null; then
 			ok "$name: recording: the sound ends with the picture (${aend} s / ${vend} s)${CASE_HOLD:+, after sound that came late}${CASE_GAP:+, after a pause in the sound}"
 		else
-			fail "$name: recording: the sound ends at ${aend} s, the picture at ${vend} s"
+			timing "$name: recording: the sound ends at ${aend} s, the picture at ${vend} s"
 			# (where the sound or the picture jumps: gaps over 0.1 s between packets)
 			for stream in a v; do
-				ffprobe -v error -select_streams $stream:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g |
+				ffprobe -v error -select_streams $stream:0 -show_entries packet=pts_time -of csv=p=0 "$file" | cut -d, -f1 | sort -g |
 					awk -v s=$stream 'NR==1{printf "       %s: first %s", s, $1} NR>1 && $1-p>0.1{printf ", gap %.2f s at %s", $1-p, p} {p=$1; n++} END{printf ", last %s, %d packets\n", p, n}'
 			done
 			grep -E "recording: the sound|recording: sound|recording (started|closed)|test: recording" "$log" | sed 's/^/       /'
@@ -216,7 +222,7 @@ print((s(sys.argv[2]) - s(sys.argv[1])) % 86400)" "$on" "$off" 2>/dev/null || ec
 		# a frozen picture for more than 1.5 s means pictures were lost on the way (the pattern moves all the time)
 		local frozen
 		frozen=$(ffmpeg -v info -i "$file" -map 0:v:0 -vf freezedetect=n=0.0005:d=1.5 -f null - 2>&1 | grep -c "freeze_start" || true)
-		[ "$frozen" = 0 ] && ok "$name: recording: the picture moves throughout" || fail "$name: recording: the picture stood still $frozen time(s) for 1.5 s or more"
+		[ "$frozen" = 0 ] && ok "$name: recording: the picture moves throughout" || timing "$name: recording: the picture stood still $frozen time(s) for 1.5 s or more"
 		local decode_errors
 		decode_errors=$(ffmpeg -v error -i "$file" -f null - 2>&1 | head -5)
 		[ -z "$decode_errors" ] && ok "$name: recording: decodes without errors" || fail "$name: recording: decoding errors: $decode_errors"
