@@ -28,6 +28,8 @@
 #ifdef __APPLE__
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
@@ -44,7 +46,7 @@ extern char **environ;
 
 #include <SDL.h>
 #include <SDL_ttf.h>
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include <SDL_syswm.h>
 #endif
 
@@ -266,6 +268,8 @@ static struct {
 	uint64_t t0;
 	int64_t last_vpts, next_apts;
 	bool audio_started, header_written;
+	uint32_t next_rtp; /* the sender's position (RTP time) of the sound expected next */
+	bool rtp_known;
 	char encoder[48];
 	int fps;
 	AVCodecContext *aenc; /* the sound: AAC */
@@ -985,6 +989,7 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 	R.last_vpts = -1;
 	R.next_apts = 0;
 	R.audio_started = false;
+	R.rtp_known = false;
 	app_log("recording started: %s (%dx%d, %s)", R.path, R.enc->width, R.enc->height, codec ? codec->name : "?");
 	return true;
 }
@@ -1039,18 +1044,33 @@ static void rec_video(const AVFrame *f, bool full, bool bt709, uint64_t t)
 	SDL_UnlockMutex(R.mutex);
 }
 
-/* interleaved float samples, as they are played (before the volume) */
-static void rec_audio(const float *samples, int frames, int rate, int channels, uint64_t now)
+/* interleaved float samples, as they are played (before the volume); rtp: the sender's position of the first one
+ * (RTP time, 44.1 kHz), or -1 where there is none (wired) */
+static void rec_audio(const float *samples, int frames, int rate, int channels, uint64_t now, int64_t rtp)
 {
 	SDL_LockMutex(R.mutex);
 	if (R.oc && R.header_written && R.aenc && rate == 44100 && (channels == 1 || channels == 2) && frames > 0) {
 		int64_t t = (int64_t)((double)(now > R.t0 ? now - R.t0 : 0) * 44100.0 / 1e9) - frames - R.abuf_n;
 		if (t < 0)
 			t = 0;
-		/* by the sample count; by the clock only at the start and after a gap */
-		if (!R.audio_started || t - R.next_apts > 44100 / 5)
+		/* By the sample count; by the clock only at the start and after a gap. Sound that follows on from the
+		 * sender's previous sound is no gap, however late it came (this computer was busy for a moment and it
+		 * arrived all at once): it is written right after it, and the clock is followed only if it is 3 s behind.
+		 * What the sender left out (a pause, a lost packet) is left out here too. */
+		bool follows = false;
+		if (rtp >= 0 && R.audio_started && R.rtp_known) {
+			int32_t skipped = (int32_t)((uint32_t)rtp - R.next_rtp);
+			if (skipped >= 0 && skipped <= 44100 * 10) {
+				R.next_apts += skipped;
+				follows = true;
+			}
+		}
+		if (!R.audio_started || t - R.next_apts > (follows ? 44100 * 3 : 44100 / 5))
 			R.next_apts = t > R.next_apts ? t : R.next_apts;
 		R.audio_started = true;
+		R.rtp_known = rtp >= 0;
+		if (R.rtp_known)
+			R.next_rtp = (uint32_t)rtp + (uint32_t)frames;
 		if (R.abuf_n + frames > R.abuf_cap) {
 			int cap = (R.abuf_n + frames) * 2;
 			float *bigger = realloc(R.abuf, (size_t)cap * 2 * sizeof(float));
@@ -1111,9 +1131,10 @@ struct rec_item {
 	bool full, bt709;
 	float *audio;
 	int frames, rate, channels;
+	int64_t rtp; /* (sound) the sender's position, or -1 */
 	uint64_t t;
 };
-#define REC_QUEUE 96
+#define REC_QUEUE 512 /* (at most 8 pictures; the rest is sound: over 5 s of it, should it come all at once) */
 static struct {
 	SDL_mutex *mutex;
 	SDL_cond *cond;
@@ -1154,7 +1175,7 @@ static void rec_queue_video(const AVFrame *f, bool full, bool bt709)
 		av_frame_free(&item.frame);
 }
 
-static void rec_queue_audio(const float *samples, int frames, int rate, int channels)
+static void rec_queue_audio(const float *samples, int frames, int rate, int channels, int64_t rtp)
 {
 	if (!SDL_AtomicGet(&rec_on) || frames <= 0 || channels <= 0)
 		return;
@@ -1169,6 +1190,7 @@ static void rec_queue_audio(const float *samples, int frames, int rate, int chan
 	item.frames = frames;
 	item.rate = rate;
 	item.channels = channels;
+	item.rtp = rtp;
 	item.t = now_ns();
 	if (!rec_push(&item))
 		free(item.audio);
@@ -1444,7 +1466,7 @@ static int rec_thread(void *unused)
 			if (SDL_AtomicGet(&A.vcam_on))
 				camera_send(NULL, false, false);
 		} else if (item.kind == REC_AUDIO) {
-			rec_audio(item.audio, item.frames, item.rate, item.channels, item.t);
+			rec_audio(item.audio, item.frames, item.rate, item.channels, item.t, item.rtp);
 			free(item.audio);
 		} else {
 			SDL_LockMutex(R.mutex);
@@ -1710,10 +1732,11 @@ static bool open_audio_output(int rate, int channels)
 }
 
 /* interleaved float sound to the recording and to the sound output (the volume is applied to it here) */
-static void play_audio(float *mix, int frames, int rate, int ch)
+/* rtp: the sender's position of the first sample (RTP time), or -1 */
+static void play_audio(float *mix, int frames, int rate, int ch, int64_t rtp)
 {
 	size_t count = (size_t)frames * (size_t)ch;
-	rec_queue_audio(mix, frames, rate, ch);
+	rec_queue_audio(mix, frames, rate, ch, rtp);
 
 	float gain = SDL_AtomicGet(&A.muted) ? 0.0f : (float)SDL_AtomicGet(&A.volume) / 100.0f;
 	if (gain != 1.0f) {
@@ -1751,6 +1774,7 @@ static void handle_audio(struct decoder *d, const uint8_t *payload, size_t len)
 	d->pkt->dts = AV_NOPTS_VALUE;
 	if (avcodec_send_packet(d->adec, d->pkt) < 0)
 		return;
+	uint32_t rtp = h.rtp_time;
 	while (avcodec_receive_frame(d->adec, d->frame) == 0) {
 		AVFrame *f = d->frame;
 		int ch = f->ch_layout.nb_channels, n = f->nb_samples;
@@ -1769,9 +1793,10 @@ static void handle_audio(struct decoder *d, const uint8_t *payload, size_t len)
 					for (int i = 0; i < n; i++)
 						d->mix[(size_t)i * (size_t)ch + (size_t)c] = src[i];
 				}
-				play_audio(d->mix, n, f->sample_rate, ch);
+				play_audio(d->mix, n, f->sample_rate, ch, (int64_t)rtp);
 			}
 		}
+		rtp += (uint32_t)f->nb_samples;
 		av_frame_unref(f);
 	}
 }
@@ -2144,7 +2169,7 @@ static void usb_audio(const uint8_t *pcm, int frames, int channels, int rate)
 			int got = SDL_AudioStreamGet(UV.resample, UV.buf, bytes);
 			int out = got > 0 ? got / (int)(2 * sizeof(float)) : 0;
 			if (out > 0)
-				play_audio(UV.buf, out, 44100, 2);
+				play_audio(UV.buf, out, 44100, 2, -1);
 		}
 	}
 	SDL_UnlockMutex(A.media_mutex);
@@ -3116,6 +3141,32 @@ static void draw_pin(const char *pin, int ow, int oh)
 				SDL_RenderFillRect(A.ren, &r[k]);
 		}
 	}
+}
+
+/* Whether the window can be seen at all. On macOS, drawing a window that cannot be (covered by other windows, on
+ * another Space, minimized, the screen asleep or locked) waits up to a second for the screen each time: the window
+ * thread would answer only once a second. It is then not drawn; recording, sound and the rest go on without it. */
+static bool window_seen(void)
+{
+	if (SDL_GetWindowFlags(A.win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))
+		return false;
+#ifdef __APPLE__
+	static id window;
+	static bool tried;
+	if (!tried) {
+		tried = true;
+		SDL_SysWMinfo info;
+		SDL_VERSION(&info.version);
+		if (SDL_GetWindowWMInfo(A.win, &info) && info.subsystem == SDL_SYSWM_COCOA)
+			window = (id)(void *)info.info.cocoa.window;
+	}
+	if (window) {
+		/* [NSWindow occlusionState] & NSWindowOcclusionStateVisible */
+		unsigned long state = ((unsigned long (*)(id, SEL))objc_msgSend)(window, sel_registerName("occlusionState"));
+		return (state & (1ul << 1)) != 0;
+	}
+#endif
+	return true;
 }
 
 static void draw(void)
@@ -4346,7 +4397,8 @@ static bool test_step(Uint32 now)
 		} else {
 			run_command(cmd, arg);
 		}
-		draw();
+		if (window_seen())
+			draw();
 	}
 	return false;
 }
@@ -4726,7 +4778,15 @@ int main(int argc, char *argv[])
 			redraw = true;
 		if (retitle)
 			update_title();
-		if (redraw)
+		/* (not seen: not drawn, see window_seen; drawn at once when it is seen again) */
+		static bool was_seen = true;
+		bool seen = window_seen();
+		if (seen && !was_seen)
+			redraw = true;
+		if (seen != was_seen && T.on)
+			app_log("test: the window %s", seen ? "can be seen again" : "cannot be seen: not drawn");
+		was_seen = seen;
+		if (redraw && seen)
 			draw();
 	}
 

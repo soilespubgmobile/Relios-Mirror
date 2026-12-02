@@ -327,7 +327,6 @@ dnssd_bonjour_check(dnssd_t *dnssd_public, char *text, int size)
             s->news = 0;
         }
         if (s->ref && !s->done && !s->error && !s->waiting_told && now - s->asked_at >= WAITING_MS) {
-            s->waiting_told = 1; /* (once per registration) */
             waiting = 1;
         }
         if (s->done) {
@@ -349,6 +348,12 @@ dnssd_bonjour_check(dnssd_t *dnssd_public, char *text, int size)
     }
     if (!news) {
         if (waiting) {
+            /* (said once for the registrations waiting now, not once for each) */
+            for (int i = 0; i < 2; i++) {
+                if (all[i]->ref && !all[i]->done && !all[i]->error) {
+                    all[i]->waiting_told = 1;
+                }
+            }
             snprintf(text, (size_t) size, "no answer for %d s (macOS's local network alert waits for the user)",
                      WAITING_MS / 1000);
             return DNSSD_BONJOUR_WAITING;

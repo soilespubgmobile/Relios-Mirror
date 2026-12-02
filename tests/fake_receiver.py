@@ -15,6 +15,9 @@ What it streams (environment):
     FAKE_FPS     pictures per second
     FAKE_AUDIO   ADTS AAC-LC, 44.1 kHz stereo (optional): one message per frame, compression type 4
     FAKE_LOG     a file for what it did (optional)
+    FAKE_AUDIO_HOLD  <from>:<seconds>: the sound is held back that long, then sent all at once (as when the
+                   program was busy and read it late): it follows on (its RTP times are the next ones)
+    FAKE_AUDIO_GAP   <from>:<seconds>: no sound is sent that long (a pause at the sender: its RTP times jump)
     FAKE_LOCALNET  1: says first what the macOS receiver says while its local network permission is not given
                    ("localnet waiting": the alert is up, "localnet denied"), then "localnet allowed"
 """
@@ -135,6 +138,15 @@ def main():
     message(4, struct.pack('<B3xHHHHHH', 2 if h265 else 1, width, height, 0, 0, width, height))
     sys.stdout.buffer.flush()
 
+    def span(name):
+        value = os.environ.get(name)
+        if not value:
+            return None
+        start, length = (float(v) for v in value.split(':'))
+        return start, start + length
+    hold = span('FAKE_AUDIO_HOLD')
+    gap = span('FAKE_AUDIO_GAP')
+
     start = time.monotonic()
     sent_v = sent_a = 0
     audio_rate = 44100.0 / 1024.0
@@ -150,6 +162,11 @@ def main():
             sent_v += 1
             wrote = True
         while frames and sent_a <= now * audio_rate:
+            if hold and hold[0] <= now < hold[1]:
+                break  # (held back: sent late, all at once)
+            if gap and gap[0] <= sent_a / audio_rate < gap[1]:
+                sent_a += 1  # (left out by the sender)
+                continue
             frame = frames[sent_a % len(frames)]
             header = struct.pack('<QQQIHBB', int(now * 1e9), wall, wall, (sent_a * 1024) & 0xFFFFFFFF, seq & 0xFFFF, 4, 0)
             message(6, header + frame)

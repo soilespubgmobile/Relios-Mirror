@@ -57,6 +57,29 @@ ok "test pictures and sound made"
 # what in the program's log counts as an error (lines expected in a test run are let through below)
 LOG_ERRORS='failed|could not|did not|error|unexpected|oversized|no picture|NO PICTURE|not open|missing'
 
+# ---- a program that does not end by itself in time is stuck: its threads' stacks are shown (macOS: sample;
+# elsewhere gdb, where there is one), then it is stopped. waits <pid> <seconds> <folder>; its exit code after.
+waits() {
+	local pid=$1 limit=$2 dir=$3 n=0
+	while kill -0 "$pid" 2>/dev/null && [ $n -lt $((limit * 5)) ]; do
+		sleep 0.2
+		n=$((n + 1))
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		echo "     STUCK: still running after $limit s; its threads:"
+		if command -v sample >/dev/null 2>&1; then
+			sample "$pid" 2 -file "$dir/stuck.txt" >/dev/null 2>&1
+		elif command -v gdb >/dev/null 2>&1; then
+			gdb -batch -p "$pid" -ex "thread apply all bt" >"$dir/stuck.txt" 2>&1
+		fi
+		grep -vE "^\s*$" "$dir/stuck.txt" 2>/dev/null | head -150 | sed 's/^/       /'
+		kill -ABRT "$pid" 2>/dev/null
+		sleep 3
+		kill -KILL "$pid" 2>/dev/null
+	fi
+	wait "$pid"
+}
+
 # ---- one test run with the stand-in receiver
 # case <name> <codec h264|h265> <WxH> <fps> <video> <recording WxH> <recording extension> <settings lines...>
 run_case() {
@@ -74,9 +97,17 @@ run_case() {
 	echo "=== $name: $codec $size @ $fps, settings: $*"
 	local started=$SECONDS
 	FAKE_VIDEO=$video FAKE_CODEC=$codec FAKE_SIZE=$size FAKE_FPS=$fps FAKE_AUDIO=$MEDIA/tone.aac FAKE_LOG=$dir/fake.log \
-		FAKE_LOCALNET=${CASE_LOCALNET:-0} "$APPEXE" --test "$dir" "$FAKE" >"$dir/output.txt" 2>&1
+		FAKE_LOCALNET=${CASE_LOCALNET:-0} FAKE_AUDIO_HOLD=${CASE_HOLD:-} FAKE_AUDIO_GAP=${CASE_GAP:-} \
+		"$APPEXE" --test "$dir" "$FAKE" >"$dir/output.txt" 2>&1 &
+	waits $! 300 "$dir"
 	local code=$?
-	echo "     (the run took $((SECONDS - started)) s)"
+	local took=$((SECONDS - started))
+	echo "     (the run took $took s)"
+	if [ $took -gt 40 ]; then
+		# (about 12 s where all is well: what took the time)
+		echo "     slow: the test run's steps, as the program logged them:"
+		grep -E "test: |the first picture|recording (started|closed)" "$dir/log.txt" 2>/dev/null | head -40 | sed 's/^/       /'
+	fi
 	local log=$dir/log.txt
 	if [ "$code" = 0 ]; then ok "$name: the program ended well (exit 0)"; else fail "$name: exit code $code"; fi
 	if grep -qE "ERROR: AddressSanitizer|runtime error:|ERROR: LeakSanitizer|SUMMARY: (Address|Undefined)" "$dir/output.txt"; then
@@ -157,6 +188,16 @@ run_case() {
 		else
 			fail "$name: recording: $dur s (8.2 s were recorded)"
 		fi
+		# the sound ends with the picture (it was not pushed later by sound that came late, nor cut short)
+		local vend aend
+		vend=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g | tail -1)
+		aend=$(ffprobe -v error -select_streams a:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g | tail -1)
+		if python3 -c "import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) < 0.5 else 1)" \
+			"${vend:-0}" "${aend:-99}" 2>/dev/null; then
+			ok "$name: recording: the sound ends with the picture (${aend} s / ${vend} s)${CASE_HOLD:+, after sound that came late}${CASE_GAP:+, after a pause in the sound}"
+		else
+			fail "$name: recording: the sound ends at ${aend} s, the picture at ${vend} s"
+		fi
 		# a frozen picture for more than 1.5 s means pictures were lost on the way (the pattern moves all the time)
 		local frozen
 		frozen=$(ffmpeg -v info -i "$file" -map 0:v:0 -vf freezedetect=n=0.0005:d=1.5 -f null - 2>&1 | grep -c "freeze_start" || true)
@@ -187,9 +228,9 @@ run_case() {
 }
 
 # ---- the cases (each about 12 s)
-run_case land-h264 h264 1920x1080 30 "$MEDIA/land.h264" 1920x1080 mp4 \
+CASE_HOLD=3:1.5 run_case land-h264 h264 1920x1080 30 "$MEDIA/land.h264" 1920x1080 mp4 \
 	gpu_cozme=1 kayit_gpu=1 kayit_bicim=0 kayit_cozunurluk=0
-run_case port-h264 h264 1668x2420 60 "$MEDIA/port.h264" 1080x1566 mkv \
+CASE_GAP=4:1 run_case port-h264 h264 1668x2420 60 "$MEDIA/port.h264" 1080x1566 mkv \
 	gpu_cozme=0 kayit_gpu=0 kayit_bicim=2 kayit_cozunurluk=1080
 run_case land-h265 h265 1920x1080 30 "$MEDIA/land.h265" 1280x720 mov \
 	gpu_cozme=1 kayit_gpu=0 kayit_bicim=1 kayit_cozunurluk=720
@@ -216,7 +257,7 @@ if [ "$(uname)" = Darwin ] && [ -n "${BONJOUR_CHECK:-}" ]; then
 	bonjour=$?
 	sed 's/^/     /' "$dir/bonjour.txt"
 fi
-wait $app_pid
+waits $app_pid 120 "$dir"
 code=$?
 log=$dir/log.txt
 if [ "$(uname)" = Darwin ]; then
