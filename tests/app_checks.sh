@@ -197,6 +197,12 @@ run_case() {
 			ok "$name: recording: the sound ends with the picture (${aend} s / ${vend} s)${CASE_HOLD:+, after sound that came late}${CASE_GAP:+, after a pause in the sound}"
 		else
 			fail "$name: recording: the sound ends at ${aend} s, the picture at ${vend} s"
+			# (where the sound or the picture jumps: gaps over 0.1 s between packets)
+			for stream in a v; do
+				ffprobe -v error -select_streams $stream:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g |
+					awk -v s=$stream 'NR==1{printf "       %s: first %s", s, $1} NR>1 && $1-p>0.1{printf ", gap %.2f s at %s", $1-p, p} {p=$1; n++} END{printf ", last %s, %d packets\n", p, n}'
+			done
+			grep -E "recording: the sound moves|recording (started|closed)|test: recording" "$log" | sed 's/^/       /'
 		fi
 		# a frozen picture for more than 1.5 s means pictures were lost on the way (the pattern moves all the time)
 		local frozen

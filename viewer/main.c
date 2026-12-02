@@ -270,6 +270,7 @@ static struct {
 	bool audio_started, header_written;
 	uint32_t next_rtp; /* the sender's position (RTP time) of the sound expected next */
 	bool rtp_known;
+	int sound_moves; /* how often the sound's place was set by the clock or a pause (logged: the first few) */
 	char encoder[48];
 	int fps;
 	AVCodecContext *aenc; /* the sound: AAC */
@@ -990,6 +991,7 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 	R.next_apts = 0;
 	R.audio_started = false;
 	R.rtp_known = false;
+	R.sound_moves = 0;
 	app_log("recording started: %s (%dx%d, %s)", R.path, R.enc->width, R.enc->height, codec ? codec->name : "?");
 	return true;
 }
@@ -1058,6 +1060,7 @@ static void rec_audio(const float *samples, int frames, int rate, int channels, 
 		 * arrived all at once): it is written right after it, and the clock is followed only if it is 3 s behind.
 		 * What the sender left out (a pause, a lost packet) is left out here too. */
 		bool follows = false;
+		int64_t before = R.next_apts;
 		if (rtp >= 0 && R.audio_started && R.rtp_known) {
 			int32_t skipped = (int32_t)((uint32_t)rtp - R.next_rtp);
 			if (skipped >= 0 && skipped <= 44100 * 10) {
@@ -1067,6 +1070,10 @@ static void rec_audio(const float *samples, int frames, int rate, int channels, 
 		}
 		if (!R.audio_started || t - R.next_apts > (follows ? 44100 * 3 : 44100 / 5))
 			R.next_apts = t > R.next_apts ? t : R.next_apts;
+		if (R.audio_started && R.next_apts != before && R.sound_moves++ < 5)
+			app_log("recording: the sound moves on %.2f s (%s; rtp %s)", (double)(R.next_apts - before) / 44100.0,
+				follows ? "the sender left it out" : "by the clock",
+				rtp < 0 ? "none" : !R.rtp_known ? "first" : "jumped");
 		R.audio_started = true;
 		R.rtp_known = rtp >= 0;
 		if (R.rtp_known)
