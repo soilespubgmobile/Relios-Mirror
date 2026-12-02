@@ -1,37 +1,40 @@
 #!/bin/bash
-# Relios Mirror for macOS (Apple silicon): builds the program and packs it as one self-contained app,
-# "Relios Mirror.app", zipped to dist-mac/ReliosMirror-mac.zip. Run on a Mac with Homebrew (the GitHub workflow does).
+# Relios Mirror for macOS: builds "Relios Mirror.app" (universal: Apple silicon and Intel), zipped to
+# dist-mac/ReliosMirror-mac.zip. Runs on a Mac with the Xcode command line tools and Homebrew (only for build
+# tools: cmake, ninja, pkgconf, nasm); the GitHub workflow runs it.
 #
 #   bash paketle-mac.sh
 #
-# What it is built from:
-#  - SDL2 2.32.10 and SDL2_ttf 2.24.0, built here from fixed commits. (Homebrew's "sdl2" is sdl2-compat, which
-#    loads SDL3 by name at run time: an app carrying it could not be sure to find its SDL3.)
-#  - FFmpeg 9.0.2 (the version the Windows build has), built here from a fixed commit with only what the program
-#    uses: the H.264 / HEVC / AAC decoders, Apple's VideoToolbox (decoding and the hardware H.264 encoder), x264,
-#    AAC, PNG, the MP4 / MOV / MKV muxers.
-#  - From Homebrew: x264, FreeType (with libpng), OpenSSL 3 (linked into the receiver: no OpenSSL file at run time),
-#    and the build tools.
-# Every library goes into the app (Contents/Frameworks); the build then checks that nothing points outside the
-# app, and runs the program's and the receiver's self-tests with Homebrew and the built libraries out of reach.
+# Everything the program uses is built here from fixed commits, once for arm64 and once for x86_64, and linked
+# into the two program files (static libraries): the app needs nothing but macOS itself, and has no library file
+# that could be missing or of another version.
+#   SDL2 2.32.10, SDL2_ttf 2.24.0, FreeType 2.14.3 (fonts), x264 (stable), FFmpeg 9.0.2 (the version of the Windows
+#   build; only the H.264/HEVC/AAC decoders, Apple's VideoToolbox, x264, AAC, PNG, MP4/MOV/MKV), OpenSSL 3.5.9 (the
+#   receiver's cryptography)
+# The two halves are joined with lipo. The half of the machine running this is then tested for real: the program's
+# own self-test (fonts, decoders, encoders), and the receiver for a few seconds (it must listen on its port and be
+# seen through Bonjour). The other half is the same source code, built for the other processor.
 # The app is signed ad hoc (no Apple Developer account): macOS asks once before opening it (see BENIOKU.txt).
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$PWD
 WORK=$ROOT/build-mac
-DEPS=$WORK/deps
 OUT=$ROOT/dist-mac
 APP="$OUT/Relios Mirror.app"
-export MACOSX_DEPLOYMENT_TARGET=15.0 # (Homebrew's libraries on the build machine are made for macOS 15 too)
+export MACOSX_DEPLOYMENT_TARGET=13.0
 JOBS=$(sysctl -n hw.ncpu)
-BREW=$(brew --prefix)
+HOST_ARCH=$(uname -m)
+ARCHS="arm64 x86_64"
 
-SDL_COMMIT=5d249570393f7a37e037abf22cd6012a4cc56a71     # SDL release-2.32.10
-TTF_COMMIT=2a891473eaf05ba1707a4b7913e6c4db7de7458a     # SDL_ttf release-2.24.0
-FFMPEG_COMMIT=946fcce07b6dcd0331c8cc609192aeff5e1924f8  # FFmpeg n9.0.2
+SDL_COMMIT=5d249570393f7a37e037abf22cd6012a4cc56a71      # SDL release-2.32.10
+TTF_COMMIT=2a891473eaf05ba1707a4b7913e6c4db7de7458a      # SDL_ttf release-2.24.0
+FREETYPE_COMMIT=0a0221a1347e2f1e07c395263540026e9a0aa7c7 # FreeType VER-2-14-3
+X264_COMMIT=31e19f92f00c7003fa115047ce50978bc98c3a0d     # x264 stable (GitHub mirror of VideoLAN's)
+FFMPEG_COMMIT=946fcce07b6dcd0331c8cc609192aeff5e1924f8   # FFmpeg n9.0.2
+OPENSSL_COMMIT=45e844fa2a14ec92d146bd8f5778ac130b6625fb  # OpenSSL openssl-3.5.9
 
-mkdir -p "$WORK/src" "$DEPS"
-export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$BREW/opt/x264/lib/pkgconfig:$BREW/opt/freetype/lib/pkgconfig:$BREW/opt/libpng/lib/pkgconfig"
+mkdir -p "$WORK/src"
+step() { printf '\n=== %s\n' "$*"; }
 
 # a repository at one commit (checked after the fetch)
 fetch() { # <name> <url> <commit>
@@ -47,35 +50,76 @@ fetch() { # <name> <url> <commit>
 	test "$(git -C "$dir" rev-parse HEAD)" = "$3"
 }
 
-step() { printf '\n=== %s\n' "$*"; }
+fetch SDL https://github.com/libsdl-org/SDL "$SDL_COMMIT"
+fetch SDL_ttf https://github.com/libsdl-org/SDL_ttf "$TTF_COMMIT"
+fetch freetype https://github.com/freetype/freetype "$FREETYPE_COMMIT"
+fetch x264 https://github.com/mirror/x264 "$X264_COMMIT"
+fetch FFmpeg https://github.com/FFmpeg/FFmpeg "$FFMPEG_COMMIT"
+fetch openssl https://github.com/openssl/openssl "$OPENSSL_COMMIT"
 
-if [ ! -f "$DEPS/.sdl-$SDL_COMMIT" ]; then
-	step "SDL2 2.32.10"
-	fetch SDL https://github.com/libsdl-org/SDL "$SDL_COMMIT"
-	cmake -S "$WORK/src/SDL" -B "$WORK/sdl-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$DEPS" \
-		-DCMAKE_OSX_ARCHITECTURES=arm64 -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF >/dev/null
-	cmake --build "$WORK/sdl-build" >/dev/null
-	cmake --install "$WORK/sdl-build" >/dev/null
-	touch "$DEPS/.sdl-$SDL_COMMIT"
-fi
+# builds one dependency into $P once (a mark file remembers it)
+once() { # <name> <commit> <command...>
+	local mark="$P/.built-$1-$2"
+	[ -f "$mark" ] && return 0
+	step "$1 ($ARCH)"
+	"${@:3}"
+	touch "$mark"
+}
 
-if [ ! -f "$DEPS/.ttf-$TTF_COMMIT" ]; then
-	step "SDL2_ttf 2.24.0 (Homebrew's FreeType, without HarfBuzz)"
-	fetch SDL_ttf https://github.com/libsdl-org/SDL_ttf "$TTF_COMMIT"
-	cmake -S "$WORK/src/SDL_ttf" -B "$WORK/ttf-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$DEPS" \
-		-DCMAKE_PREFIX_PATH="$DEPS;$BREW/opt/freetype;$BREW/opt/libpng" -DCMAKE_OSX_ARCHITECTURES=arm64 \
-		-DBUILD_SHARED_LIBS=ON -DSDL2TTF_VENDORED=OFF -DSDL2TTF_HARFBUZZ=OFF -DSDL2TTF_SAMPLES=OFF >/dev/null
-	cmake --build "$WORK/ttf-build" >/dev/null
-	cmake --install "$WORK/ttf-build" >/dev/null
-	touch "$DEPS/.ttf-$TTF_COMMIT"
-fi
+cmake_dep() { # <source> <build dir> <cmake options...>
+	cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P" \
+		-DCMAKE_PREFIX_PATH="$P" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON "${@:3}" >"$2.log" 2>&1 || { tail -40 "$2.log"; return 1; }
+	cmake --build "$2" >>"$2.log" 2>&1 || { tail -60 "$2.log"; return 1; }
+	cmake --install "$2" >>"$2.log" 2>&1
+}
 
-if [ ! -f "$DEPS/.ffmpeg-$FFMPEG_COMMIT" ]; then
-	step "FFmpeg 9.0.2 (only what the program uses)"
-	fetch FFmpeg https://github.com/FFmpeg/FFmpeg "$FFMPEG_COMMIT"
+build_freetype() {
+	rm -rf "$B/freetype"
+	cmake_dep "$WORK/src/freetype" "$B/freetype" -DBUILD_SHARED_LIBS=OFF -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON \
+		-DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
+}
+
+build_sdl() {
+	rm -rf "$B/sdl"
+	cmake_dep "$WORK/src/SDL" "$B/sdl" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF
+}
+
+build_ttf() {
+	rm -rf "$B/ttf"
+	cmake_dep "$WORK/src/SDL_ttf" "$B/ttf" -DBUILD_SHARED_LIBS=OFF -DSDL2TTF_VENDORED=OFF -DSDL2TTF_HARFBUZZ=OFF \
+		-DSDL2TTF_SAMPLES=OFF -DSDL2TTF_INSTALL=ON
+}
+
+build_x264() {
+	rm -rf "$B/x264"
+	cp -R "$WORK/src/x264" "$B/x264"
+	# (arm64: the assembly goes through clang, told the processor; x86_64: through nasm, which needs no such flag)
+	local host=aarch64-apple-darwin asflags=(--extra-asflags="-arch arm64")
+	[ "$ARCH" = x86_64 ] && host=x86_64-apple-darwin && asflags=()
 	(
-		cd "$WORK/src/FFmpeg"
-		./configure --prefix="$DEPS" --arch=arm64 --cc=clang --enable-shared --disable-static \
+		cd "$B/x264"
+		./configure --prefix="$P" --host="$host" --enable-static --enable-pic --disable-cli --disable-opencl \
+			--extra-cflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" "${asflags[@]}" \
+			--extra-ldflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" >../x264.log 2>&1 ||
+			{ tail -30 ../x264.log; tail -30 config.log 2>/dev/null; exit 1; }
+		make -j"$JOBS" >>../x264.log 2>&1 || { tail -40 ../x264.log; exit 1; }
+		make install-lib-static >>../x264.log 2>&1
+	)
+}
+
+build_ffmpeg() {
+	rm -rf "$B/ffmpeg"
+	mkdir -p "$B/ffmpeg"
+	local cross=()
+	[ "$ARCH" != "$HOST_ARCH" ] && cross=(--enable-cross-compile)
+	(
+		cd "$B/ffmpeg"
+		"$WORK/src/FFmpeg/configure" --prefix="$P" --arch="$ARCH" --target-os=darwin "${cross[@]}" \
+			--cc="clang -arch $ARCH" --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+			--extra-ldflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+			--pkg-config=pkg-config --pkg-config-flags=--static \
+			--enable-static --disable-shared --enable-pic \
 			--disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-network \
 			--disable-autodetect --enable-pthreads --enable-zlib --enable-videotoolbox \
 			--enable-gpl --enable-libx264 \
@@ -86,26 +130,64 @@ if [ ! -f "$DEPS/.ffmpeg-$FFMPEG_COMMIT" ]; then
 			--enable-encoder=libx264,h264_videotoolbox,aac,png \
 			--enable-muxer=mp4,mov,matroska \
 			--enable-protocol=file \
-			--enable-bsfs >"$WORK/ffmpeg-configure.log" || { tail -40 "$WORK/ffmpeg-configure.log"; exit 1; }
-		make -j"$JOBS" >/dev/null
-		make install >/dev/null
+			--enable-bsfs >../ffmpeg.log 2>&1 || { tail -40 ../ffmpeg.log; tail -60 ffbuild/config.log 2>/dev/null; exit 1; }
+		make -j"$JOBS" >>../ffmpeg.log 2>&1 || { tail -60 ../ffmpeg.log; exit 1; }
+		make install >>../ffmpeg.log 2>&1
 	)
-	touch "$DEPS/.ffmpeg-$FFMPEG_COMMIT"
-fi
+}
 
-step "Relios Mirror"
-cmake -S "$ROOT" -B "$WORK/app" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
-	-DCMAKE_PREFIX_PATH="$DEPS" -DOPENSSL_ROOT_DIR="$BREW/opt/openssl@3" >/dev/null
-cmake --build "$WORK/app"
+build_openssl() {
+	rm -rf "$B/openssl"
+	mkdir -p "$B/openssl"
+	(
+		cd "$B/openssl"
+		"$WORK/src/openssl/Configure" "darwin64-$ARCH-cc" --prefix="$P" --libdir=lib no-shared no-tests no-docs \
+			no-apps no-module no-legacy "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" >../openssl.log 2>&1 ||
+			{ tail -30 ../openssl.log; exit 1; }
+		make -j"$JOBS" build_libs >>../openssl.log 2>&1 || { tail -40 ../openssl.log; exit 1; }
+		make install_dev >>../openssl.log 2>&1
+	)
+}
+
+build_app() {
+	rm -rf "$B/app"
+	cmake -S "$ROOT" -B "$B/app" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+		-DCMAKE_PREFIX_PATH="$P" -DOPENSSL_ROOT_DIR="$P" -DOPENSSL_USE_STATIC_LIBS=TRUE >"$B/app.log" 2>&1 ||
+		{ tail -40 "$B/app.log"; return 1; }
+	if ! cmake --build "$B/app" >>"$B/app.log" 2>&1; then
+		grep -E "error|undefined|ld:" "$B/app.log" | head -60
+		return 1
+	fi
+	grep -E "warning:" "$B/app.log" | grep -E "viewer/|receiver/receiver.c|dnssd_bonjour" | sort -u | head -40 || true
+	test -x "$B/app/bin/ReliosMirror" && test -x "$B/app/bin/relios-airplay-receiver"
+}
+
+for ARCH in $ARCHS; do
+	P=$WORK/deps-$ARCH
+	B=$WORK/build-$ARCH
+	mkdir -p "$P" "$B"
+	export PKG_CONFIG_PATH="$P/lib/pkgconfig"
+	export PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" # (nothing from Homebrew)
+	once freetype "$FREETYPE_COMMIT" build_freetype
+	once sdl "$SDL_COMMIT" build_sdl
+	once ttf "$TTF_COMMIT-$FREETYPE_COMMIT" build_ttf
+	once x264 "$X264_COMMIT" build_x264
+	once ffmpeg "$FFMPEG_COMMIT-$X264_COMMIT" build_ffmpeg
+	once openssl "$OPENSSL_COMMIT" build_openssl
+	step "Relios Mirror ($ARCH)"
+	build_app
+done
 
 step "The app"
 VERSION=$(sed -n 's/^#define APP_VERSION "\([0-9][0-9.]*\)".*$/\1/p' viewer/version.h | head -1)
 test -n "$VERSION"
 rm -rf "$OUT"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp "$WORK/app/bin/ReliosMirror" "$WORK/app/bin/relios-airplay-receiver" "$APP/Contents/MacOS/"
-cp assets/logo.bmp "$APP/Contents/Resources/"
-cp BENIOKU.txt LICENSE "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+for exe in ReliosMirror relios-airplay-receiver; do
+	lipo -create -output "$APP/Contents/MacOS/$exe" "$WORK/build-arm64/app/bin/$exe" "$WORK/build-x86_64/app/bin/$exe"
+	lipo -info "$APP/Contents/MacOS/$exe"
+done
+cp assets/logo.bmp BENIOKU.txt LICENSE "$APP/Contents/Resources/"
 
 # the icon, from the program's logo
 ICONSET="$WORK/app.iconset"
@@ -145,58 +227,31 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Contents/Info.plist"
 
-# every library the two programs need goes into the app, and they are told to look for them there
-dylibbundler -of -b -cd -x "$APP/Contents/MacOS/ReliosMirror" -x "$APP/Contents/MacOS/relios-airplay-receiver" \
-	-d "$APP/Contents/Frameworks/" -p @executable_path/../Frameworks/ -s "$DEPS/lib" >/dev/null
-
-# (the build left run paths to its own folders in the programs: they would point outside the app)
-for f in "$APP/Contents/MacOS/"* "$APP/Contents/Frameworks/"*; do
-	otool -l "$f" | awk '/cmd LC_RPATH/{r=1} r && /path /{print $2; r=0}' | while read -r rp; do
-		case "$rp" in
-		/*) install_name_tool -delete_rpath "$rp" "$f" ;;
-		esac
+step "Checks: the programs need nothing but macOS"
+bad=0
+for f in "$APP/Contents/MacOS/"*; do
+	for a in $ARCHS; do
+		while read -r dep _; do
+			case "$dep" in
+			/System/Library/* | /usr/lib/*) ;;
+			*)
+				echo "not part of macOS: $(basename "$f") ($a) -> $dep"
+				bad=1
+				;;
+			esac
+		done < <(otool -arch "$a" -L "$f" | tail -n +2)
+		minos=$(otool -arch "$a" -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b && /minos/{print $2; exit}')
+		echo "$(basename "$f") ($a): macOS $minos and later"
 	done
 done
-# (the programs look for their libraries in the app's Frameworks folder)
-for f in "$APP/Contents/MacOS/ReliosMirror" "$APP/Contents/MacOS/relios-airplay-receiver"; do
-	otool -l "$f" | grep -q "path @executable_path/../Frameworks" || install_name_tool -add_rpath @executable_path/../Frameworks/ "$f"
-done
-
-step "Checks: nothing points outside the app"
-bad=0
-for f in "$APP/Contents/MacOS/"* "$APP/Contents/Frameworks/"*; do
-	# (the first line of otool -L is the file itself)
-	while read -r dep _; do
-		case "$dep" in
-		/System/* | /usr/lib/* | @executable_path/* | @loader_path/* | @rpath/*) ;;
-		*)
-			echo "outside the app: $(basename "$f") -> $dep"
-			bad=1
-			;;
-		esac
-	done < <(otool -L "$f" | tail -n +2)
-	if otool -l "$f" | grep -A2 LC_RPATH | grep -q "path /"; then
-		echo "an absolute run path in $(basename "$f")"
-		otool -l "$f" | grep -A2 LC_RPATH
-		bad=1
-	fi
-done
 test $bad = 0
-ls -la "$APP/Contents/Frameworks/"
 
 step "Signing (ad hoc)"
-for f in "$APP/Contents/Frameworks/"*; do codesign --force --sign - --timestamp=none "$f"; done
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/relios-airplay-receiver"
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 
-step "Checks: the self-tests, with Homebrew and the built libraries out of reach"
-HIDDEN="$WORK/deps-hidden"
-mv "$DEPS" "$HIDDEN"
-for d in x264 freetype libpng openssl@3; do
-	p=$(cd "$BREW/opt/$d" && pwd -P)
-	sudo mv "$p" "$p.hidden" && echo "$p" >>"$WORK/hidden.txt" || true
-done
+step "Checks: the $HOST_ARCH half, for real"
 set +e
 "$APP/Contents/MacOS/ReliosMirror" --selftest
 self=$?
@@ -206,7 +261,7 @@ recv=$?
 LIVE="$WORK/live"
 rm -rf "$LIVE"
 mkdir -p "$LIVE"
-cp "$WORK/selftest-key.pem" "$LIVE/receiver-key.pem"
+cp "$WORK/selftest-key.pem" "$LIVE/receiver-key.pem" 2>/dev/null
 (
 	cd "$LIVE"
 	{
@@ -229,9 +284,6 @@ grep -q LISTEN "$LIVE/listen.txt" || { echo "TCP 47000: not listening"; live=1; 
 echo "--- receiver log"
 cat "$LIVE/receiver.log"
 set -e
-while read -r p; do sudo mv "$p.hidden" "$p"; done <"$WORK/hidden.txt"
-rm -f "$WORK/hidden.txt"
-mv "$HIDDEN" "$DEPS"
 test $self = 0
 test $recv = 0 && test -s "$WORK/selftest-key.pem"
 echo "receiver: key made"

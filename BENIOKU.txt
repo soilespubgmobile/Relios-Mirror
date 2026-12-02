@@ -15,7 +15,7 @@ KULLANIM
 5. İlk seferde pencerede 4 haneli kod çıkar; cihaza girin. Sonraki bağlanmalarda kod sorulmaz.
 
 
-MAC (Apple çipli; macOS 15 ve sonrası)
+MAC (Apple çipli ve Intel; macOS 13 ve sonrası)
 1. ReliosMirror-mac.zip'i açın, "Relios Mirror"ı Uygulamalar (Applications) klasörüne sürükleyin.
 2. İlk açılış: program Apple geliştirici hesabıyla imzalı olmadığı için macOS önce açmaz. Bir kez:
    Sistem Ayarları > Gizlilik ve Güvenlik > aşağıda "Relios Mirror" için "Yine de Aç". (Ya da Terminal'de:

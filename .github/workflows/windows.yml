@@ -212,15 +212,24 @@ jobs:
 
   # macOS (Apple silicon): "Relios Mirror.app", zipped (paketle-mac.sh builds SDL2, SDL2_ttf and FFmpeg from fixed
   # commits, puts every library into the app and checks it with Homebrew out of reach).
+  # (on an Intel Mac: GitHub's Apple-silicon machines are scarce. The app is universal; the Intel half is tested here,
+  # the Apple-silicon half is the same source built for that processor)
   build-macos:
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Tools and libraries (Homebrew)
-        run: brew install ninja pkgconf dylibbundler x264 freetype libpng openssl@3
+      - name: Build tools (Homebrew)
+        run: brew install ninja pkgconf nasm
+      - name: The libraries built before (same build script, same commits)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            build-mac/deps-arm64
+            build-mac/deps-x86_64
+          key: mac-deps-${{ hashFiles('paketle-mac.sh') }}
       - name: Build and pack
         run: bash paketle-mac.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -279,7 +288,7 @@ jobs:
             echo
             echo "- **ReliosMirror.exe**: program (tek dosya). Indirip calistirin."
             echo "- **ReliosMirror-klasor.zip**: ayni program, klasor halinde (butun DLL'leriyle)."
-            if [ -f out/ReliosMirror-mac.zip ]; then echo "- **ReliosMirror-mac.zip**: Mac (Apple cipli, macOS 15 ve sonrasi) icin Relios Mirror.app. Acin, Uygulamalar klasorune surukleyin (ilk acilis: BENIOKU.txt)."; fi
+            if [ -f out/ReliosMirror-mac.zip ]; then echo "- **ReliosMirror-mac.zip**: Mac (Apple cipli ve Intel, macOS 13 ve sonrasi) icin Relios Mirror.app. Acin, Uygulamalar klasorune surukleyin (ilk acilis: BENIOKU.txt)."; fi
             echo "- **Relios-Mirror-kaynak-kod.zip**: bu surumun kaynak kodu (BENIOKU.txt ve GELISTIRME.txt icinde)."
             echo "- **softcam-d1acde4-kaynak.zip**: sanal kameranin kaynagi (softcam, MIT)."
             echo "- **libusb-win32-src-1.2.6.0.zip**: kablolu yansitmanin USB surucusunun kaynagi (libusb-win32; LGPL / GPL)."

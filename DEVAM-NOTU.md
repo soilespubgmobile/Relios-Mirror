@@ -21,7 +21,11 @@ Bu not, kablolu yansıtma üzerinde çalışan bir sonraki oturum içindir (insa
   defalarca makine bulamadan iptal oldu ("not acquired by Runner"); macos-14 artık desteklenmiyor. Mac derlemesi
   henüz hiç çalışmadı: ilk çalışmada hata çıkarsa düzeltilecek. Başarılı olunca kullanıcı M4 Pro'da dener; sonra
   `main`'e alınır ve sürüm yükseltilir (1.4.0 önerisi).
-- Bilinmeyen: kullanıcının macOS sürümü (soruldu). Şu an macOS 15+ için derleniyor (MACOSX_DEPLOYMENT_TARGET).
+- 2 Aralık: Apple çipli makineler 8+ saat hiç boşalmadı; Intel makineler (macos-15-intel) hemen işi alıyor. Paketleme
+  değişti: her şey (SDL2, SDL2_ttf, FreeType, x264, FFmpeg, OpenSSL) arm64 ve x86_64 için ayrı ayrı statik derlenir,
+  iki program dosyası `lipo` ile evrensel olur (dylib yok, Homebrew'a çalışma anında bağımlılık yok), macOS 13+.
+  Intel makinede x86_64 yarısı gerçekten sınanır; arm64 yarısı aynı kaynak. Bağımlılıklar actions/cache'te.
+- Bilinmeyen: kullanıcının macOS sürümü (soruldu).
 - Depo gizli: Mac dakikaları ücretsiz kotadan 10 kat düşer; Mac işini yalnızca gerektiğinde çalıştırmak düşünülmeli.
 
 ## Kısa durum
