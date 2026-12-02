@@ -367,6 +367,16 @@ Program (elle; her yeni sürümde):
   güvenli. Alıcı: raop.c'de bağlantının oturumuna ait olmayan oturum kimliğiyle gelen istek reddedilir (400; önce
   assert'ti), http_response.c boş değeri atlar (önce assert'ti). tests/run_checks.sh ve yeni sınamalar eklendi
   (receiver_live_fuzz.py dahil); GitHub derlemesi kısa bulanık sınamayı da çalıştırır.
+- 1.4.0: Mac sürümü (evrensel: Apple çipli + Intel, macOS 13+): ağ üzerinden yansıtma, pencere, ses, kayıt,
+  ekran görüntüsü. Alıcı Mac'te Mac'in kendi Bonjour'unu kullanır (receiver/uxplay/lib/dnssd_bonjour.c) ve
+  macOS'un AirPlay Alıcısı'yla (7000/5000) çakışmamak için TCP 47000/47100, UDP 46000/46001/47011'i dinler.
+  paketle-mac.sh + mac-kitapliklar.sh: SDL2, SDL2_ttf, FreeType, x264, FFmpeg 9.0.2, OpenSSL sabit commit'lerden iki
+  işlemci için statik; programlar yalnızca macOS'a bağlı. GitHub'da Intel Mac'te derlenir (Apple çipli makineler
+  kapasite yüzünden işi almıyordu); Intel yarısı gerçekten sınanır (kendi sınaması: yazı tipi, çözücüler,
+  kodlayıcılar, VideoToolbox; alıcı 47000'i dinler). Bonjour o makinede hiç çalışmadığı için (Apple'ın kendi
+  sınama kaydı bile görünmüyor) orada denetlenemiyor. Mac'te yok: USB ile yansıtma, programın kendi sanal kamerası
+  (Apple geliştirici hesabı ister; OBS'in sanal kamerası önerilir), Sıkı Koruma, Mac ile başlatma.
+  Ayrıca: check-linux işi (Windows dışı kod derlenir, --selftest, tests/run_checks.sh quick).
 - USB sürücüsü kaldırılınca: sürücüyü Relios Mirror kurduysa (hizmetin anahtarındaki "ReliosMirror" değeri:
   1 hizmet, 2 libusb0.sys, 4 libusb0.dll) ve hiçbir cihaz ya da cihaz sınıfı libusb0'ı anmıyorsa hizmet ve
   yalnızca programın koyduğu dosyalar silinir (kullanımdaysa bir sonraki açılışta). Başka bir programın kurduğu
