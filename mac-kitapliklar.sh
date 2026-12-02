@@ -57,8 +57,22 @@ build_freetype() {
 		-DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
 }
 
+# SDL waits, the window frozen, until macOS's full-screen animation (a Space) has ended; where it never ends (seen on
+# macOS 26 in a virtual machine; reported on real Macs too) it waited 3 x 10000 rounds of at least 1 ms: half a
+# minute to two minutes. Here: 2000 rounds (2-8 s), once. A real animation takes under a second.
+SDL_PATCH=fullscreen-wait-1
+patch_sdl() {
+	local f="$WORK/src/SDL/src/video/cocoa/SDL_cocoawindow.m"
+	git -C "$WORK/src/SDL" checkout -q -- src/video/cocoa/SDL_cocoawindow.m
+	perl -0pi -e 's/const int limit = 10000;/const int limit = 2000; \/* RELIOS: was 10000 *\//;
+		s/(Should we assert\? \*\/\n(\s*))break;/$1attempt = maxattempts; \/* RELIOS: not waited for again *\/\n$2break;/;
+		s/if \(!\[data\.listener setFullscreenSpace:\(state \? YES : NO\)\]\)\n(\s*)break; \/\* \?\?\? \*\//if (attempt >= maxattempts || ![data.listener setFullscreenSpace:(state ? YES : NO)]) \/* RELIOS: attempt *\/\n$1break; \/* ??? *\//' "$f"
+	test "$(grep -c RELIOS "$f")" = 3 || { echo "SDL: the full-screen patch did not apply"; return 1; }
+}
+
 build_sdl() {
 	rm -rf "$B/sdl"
+	patch_sdl
 	cmake_dep "$WORK/src/SDL" "$B/sdl" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF
 }
 
@@ -135,7 +149,7 @@ build_libraries() {
 		export PKG_CONFIG_PATH="$P/lib/pkgconfig"
 		export PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" # (nothing from Homebrew)
 		once freetype "$FREETYPE_COMMIT" build_freetype
-		once sdl "$SDL_COMMIT" build_sdl
+		once sdl "$SDL_COMMIT-$SDL_PATCH" build_sdl
 		once ttf "$TTF_COMMIT-$FREETYPE_COMMIT" build_ttf
 		once x264 "$X264_COMMIT" build_x264
 		once ffmpeg "$FFMPEG_COMMIT-$X264_COMMIT" build_ffmpeg

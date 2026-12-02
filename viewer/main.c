@@ -271,6 +271,9 @@ static struct {
 	uint32_t next_rtp; /* the sender's position (RTP time) of the sound expected next */
 	bool rtp_known;
 	int sound_moves; /* how often the sound's place was set by the clock or a pause (logged: the first few) */
+	int64_t sound_samples; /* written, and the sender's positions they came from: for the log at the end */
+	uint32_t rtp_first;
+	uint64_t sound_t_first, sound_t_last; /* (the clock when the first and the last came) */
 	char encoder[48];
 	int fps;
 	AVCodecContext *aenc; /* the sound: AAC */
@@ -323,6 +326,29 @@ static uint64_t now_ns(void)
 {
 	Uint64 c = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
 	return (uint64_t)(c / f) * 1000000000ull + (uint64_t)(c % f) * 1000000000ull / (uint64_t)f;
+}
+
+/* When a message came to the receiver, on now_ns's clock. The recording places pictures and sound by when they
+ * came: had this program been busy (a decoder starting, the computer loaded), what waited meanwhile would otherwise
+ * all count as come at once. received: the receiver's wall clock (Unix time, ns), 0 if not known. */
+static uint64_t arrived_ns(uint64_t received)
+{
+	uint64_t now = now_ns();
+	if (!received)
+		return now;
+	/* (the receiver's clock: clock_gettime(CLOCK_REALTIME), the same computer's wall clock) */
+#ifdef _WIN32
+	FILETIME ft;
+	GetSystemTimePreciseAsFileTime(&ft);
+	uint64_t wall = ((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ull) * 100ull;
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	uint64_t wall = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+	if (wall < received || wall - received > 10000000000ull || wall - received > now)
+		return now; /* (the clock was set meanwhile, or nonsense) */
+	return now - (wall - received);
 }
 
 static void push_event(int code);
@@ -809,6 +835,11 @@ static void rec_close_locked(void)
 		rec_drain();
 		av_write_trailer(R.oc);
 		app_log("recording closed: %s", R.path);
+		if (R.audio_started)
+			app_log("recording: sound %.2f s written (it ends at %.2f s), the sender's %.2f s, came over %.2f s",
+				(double)R.sound_samples / 44100.0, (double)(R.next_apts + R.abuf_n) / 44100.0,
+				R.rtp_known ? (double)(uint32_t)(R.next_rtp - R.rtp_first) / 44100.0 : -1.0,
+				(double)(R.sound_t_last - R.sound_t_first) / 1e9);
 		const char *name = strrchr(R.path, PATH_SEP[0]);
 		char text[300];
 		snprintf(text, sizeof(text), "Kayıt kaydedildi: %s  •  Klasörü açmak için tıklayın", name ? name + 1 : R.path);
@@ -992,6 +1023,7 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 	R.audio_started = false;
 	R.rtp_known = false;
 	R.sound_moves = 0;
+	R.sound_samples = 0;
 	app_log("recording started: %s (%dx%d, %s)", R.path, R.enc->width, R.enc->height, codec ? codec->name : "?");
 	return true;
 }
@@ -1074,6 +1106,12 @@ static void rec_audio(const float *samples, int frames, int rate, int channels, 
 			app_log("recording: the sound moves on %.2f s (%s; rtp %s)", (double)(R.next_apts - before) / 44100.0,
 				follows ? "the sender left it out" : "by the clock",
 				rtp < 0 ? "none" : !R.rtp_known ? "first" : "jumped");
+		if (!R.audio_started) {
+			R.rtp_first = (uint32_t)rtp;
+			R.sound_t_first = now;
+		}
+		R.sound_t_last = now;
+		R.sound_samples += frames;
 		R.audio_started = true;
 		R.rtp_known = rtp >= 0;
 		if (R.rtp_known)
@@ -1167,7 +1205,8 @@ static bool rec_push(struct rec_item *item)
 	return ok;
 }
 
-static void rec_queue_video(const AVFrame *f, bool full, bool bt709)
+/* when: when it came (arrived_ns), 0 for now */
+static void rec_queue_video(const AVFrame *f, bool full, bool bt709, uint64_t when)
 {
 	if (!SDL_AtomicGet(&rec_on) && !SDL_AtomicGet(&A.vcam_on))
 		return;
@@ -1177,12 +1216,12 @@ static void rec_queue_video(const AVFrame *f, bool full, bool bt709)
 	item.frame = av_frame_clone(f);
 	item.full = full;
 	item.bt709 = bt709;
-	item.t = now_ns();
+	item.t = when ? when : now_ns();
 	if (!item.frame || !rec_push(&item))
 		av_frame_free(&item.frame);
 }
 
-static void rec_queue_audio(const float *samples, int frames, int rate, int channels, int64_t rtp)
+static void rec_queue_audio(const float *samples, int frames, int rate, int channels, int64_t rtp, uint64_t when)
 {
 	if (!SDL_AtomicGet(&rec_on) || frames <= 0 || channels <= 0)
 		return;
@@ -1198,7 +1237,7 @@ static void rec_queue_audio(const float *samples, int frames, int rate, int chan
 	item.rate = rate;
 	item.channels = channels;
 	item.rtp = rtp;
-	item.t = now_ns();
+	item.t = when ? when : now_ns();
 	if (!rec_push(&item))
 		free(item.audio);
 }
@@ -1610,7 +1649,8 @@ static void present_frame(struct decoder *d, const AVFrame *f, bool full, bool b
 
 /* one compressed picture (Annex B, followed by AV_INPUT_BUFFER_PADDING_SIZE zero bytes) to the window, the
  * recording and the virtual camera: from the receiver or from the cable */
-static void decode_video(struct decoder *d, const uint8_t *data, size_t data_len, bool h265)
+/* when: when it came (arrived_ns; it goes with the picture through the decoder), 0 if not known */
+static void decode_video(struct decoder *d, const uint8_t *data, size_t data_len, bool h265, uint64_t when)
 {
 	SDL_LockMutex(A.mutex);
 	A.win_bytes += data_len;
@@ -1621,12 +1661,13 @@ static void decode_video(struct decoder *d, const uint8_t *data, size_t data_len
 		return;
 	d->pkt->data = (uint8_t *)data;
 	d->pkt->size = (int)data_len;
-	d->pkt->pts = AV_NOPTS_VALUE;
+	d->pkt->pts = when ? (int64_t)when : AV_NOPTS_VALUE;
 	d->pkt->dts = AV_NOPTS_VALUE;
 	if (avcodec_send_packet(d->vdec, d->pkt) < 0)
 		return;
 	while (avcodec_receive_frame(d->vdec, d->frame) == 0) {
 		AVFrame *f = d->frame;
+		uint64_t came = f->pts != AV_NOPTS_VALUE && f->pts > 0 ? (uint64_t)f->pts : 0;
 		if (!d->told_where) {
 			d->told_where = true;
 			app_log("the first picture: %dx%d, decoded %s", f->width, f->height,
@@ -1652,7 +1693,7 @@ static void decode_video(struct decoder *d, const uint8_t *data, size_t data_len
 		bool full, bt709;
 		frame_colors(f, &full, &bt709);
 		present_frame(d, f, full, bt709);
-		rec_queue_video(f, full, bt709);
+		rec_queue_video(f, full, bt709, came);
 		av_frame_unref(d->frame);
 		av_frame_unref(d->sw);
 	}
@@ -1664,7 +1705,7 @@ static void handle_video(struct decoder *d, const uint8_t *payload, size_t len)
 		return;
 	struct ra_video_header h;
 	memcpy(&h, payload, sizeof(h));
-	decode_video(d, payload + sizeof(h), len - sizeof(h), h.is_h265 != 0);
+	decode_video(d, payload + sizeof(h), len - sizeof(h), h.is_h265 != 0, arrived_ns(h.received_local));
 }
 
 static bool open_audio_decoder(struct decoder *d, int ct)
@@ -1739,11 +1780,11 @@ static bool open_audio_output(int rate, int channels)
 }
 
 /* interleaved float sound to the recording and to the sound output (the volume is applied to it here) */
-/* rtp: the sender's position of the first sample (RTP time), or -1 */
-static void play_audio(float *mix, int frames, int rate, int ch, int64_t rtp)
+/* rtp: the sender's position of the first sample (RTP time), or -1; when: when it came (arrived_ns), 0 for now */
+static void play_audio(float *mix, int frames, int rate, int ch, int64_t rtp, uint64_t when)
 {
 	size_t count = (size_t)frames * (size_t)ch;
-	rec_queue_audio(mix, frames, rate, ch, rtp);
+	rec_queue_audio(mix, frames, rate, ch, rtp, when);
 
 	float gain = SDL_AtomicGet(&A.muted) ? 0.0f : (float)SDL_AtomicGet(&A.volume) / 100.0f;
 	if (gain != 1.0f) {
@@ -1800,7 +1841,7 @@ static void handle_audio(struct decoder *d, const uint8_t *payload, size_t len)
 					for (int i = 0; i < n; i++)
 						d->mix[(size_t)i * (size_t)ch + (size_t)c] = src[i];
 				}
-				play_audio(d->mix, n, f->sample_rate, ch, (int64_t)rtp);
+				play_audio(d->mix, n, f->sample_rate, ch, (int64_t)rtp, arrived_ns(h.received_local));
 			}
 		}
 		rtp += (uint32_t)f->nb_samples;
@@ -2121,7 +2162,7 @@ static void usb_decode(const uint8_t *annexb, size_t len, bool h265)
 		avcodec_free_context(&UV.dec.vdec); /* (decoding was switched between the graphics card and the processor) */
 	UV.dec_hw = A.hw_decode;
 	if (UV.dec.pkt && UV.dec.frame && UV.dec.sw)
-		decode_video(&UV.dec, annexb, len, h265);
+		decode_video(&UV.dec, annexb, len, h265, 0);
 }
 
 static void usb_queue_log(const char *text)
@@ -2176,7 +2217,7 @@ static void usb_audio(const uint8_t *pcm, int frames, int channels, int rate)
 			int got = SDL_AudioStreamGet(UV.resample, UV.buf, bytes);
 			int out = got > 0 ? got / (int)(2 * sizeof(float)) : 0;
 			if (out > 0)
-				play_audio(UV.buf, out, 44100, 2, -1);
+				play_audio(UV.buf, out, 44100, 2, -1, 0);
 		}
 	}
 	SDL_UnlockMutex(A.media_mutex);

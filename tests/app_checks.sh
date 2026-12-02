@@ -183,10 +183,19 @@ run_case() {
 		local rw=${rec_size%x*} rh=${rec_size#*x}
 		[ "$v" = "h264,$rw,$rh" ] && ok "$name: recording: H.264 ${rw}x$rh" || fail "$name: recording's picture: \"$v\" (expected h264,$rw,$rh)"
 		[ "$a" = "aac,2" ] && ok "$name: recording: AAC stereo sound" || fail "$name: recording's sound: \"$a\" (expected aac,2)"
-		if python3 -c "import sys; d=float(sys.argv[1]); sys.exit(0 if 6.5 <= d <= 10.5 else 1)" "${dur:-0}" 2>/dev/null; then
-			ok "$name: recording: $dur s (8.2 s were recorded)"
+		# (as long as it was on: 8.2 s by the test's script; by the program's log, in whole seconds, should the window
+		# thread have been held up, e.g. by macOS's full-screen animation)
+		local on off was_on
+		on=$(grep -m1 "test: recording on" "$log" | cut -c1-8)
+		off=$(grep -m1 "test: recording off" "$log" | cut -c1-8)
+		was_on=$(python3 -c "import sys
+def s(t): h, m, x = (int(v) for v in t.split(':')); return h * 3600 + m * 60 + x
+print((s(sys.argv[2]) - s(sys.argv[1])) % 86400)" "$on" "$off" 2>/dev/null || echo 8)
+		if python3 -c "import sys; d, w = float(sys.argv[1]), float(sys.argv[2]); sys.exit(0 if d > 3 and abs(d - w) <= 1.6 else 1)" \
+			"${dur:-0}" "$was_on" 2>/dev/null; then
+			ok "$name: recording: $dur s (on for about $was_on s)"
 		else
-			fail "$name: recording: $dur s (8.2 s were recorded)"
+			fail "$name: recording: $dur s (on for about $was_on s)"
 		fi
 		# the sound ends with the picture (it was not pushed later by sound that came late, nor cut short)
 		local vend aend
@@ -202,7 +211,7 @@ run_case() {
 				ffprobe -v error -select_streams $stream:0 -show_entries packet=pts_time -of csv=p=0 "$file" | sort -g |
 					awk -v s=$stream 'NR==1{printf "       %s: first %s", s, $1} NR>1 && $1-p>0.1{printf ", gap %.2f s at %s", $1-p, p} {p=$1; n++} END{printf ", last %s, %d packets\n", p, n}'
 			done
-			grep -E "recording: the sound moves|recording (started|closed)|test: recording" "$log" | sed 's/^/       /'
+			grep -E "recording: the sound|recording: sound|recording (started|closed)|test: recording" "$log" | sed 's/^/       /'
 		fi
 		# a frozen picture for more than 1.5 s means pictures were lost on the way (the pattern moves all the time)
 		local frozen

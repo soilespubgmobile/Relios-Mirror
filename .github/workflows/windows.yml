@@ -253,6 +253,7 @@ jobs:
             build-mac/deps-arm64
             build-mac/deps-x86_64
           key: mac-deps-${{ hashFiles('mac-kitapliklar.sh') }}
+          restore-keys: mac-deps-
       - name: Test tools
         run: |
           brew install ffmpeg ninja pkgconf
@@ -294,6 +295,8 @@ jobs:
             build-mac/deps-arm64
             build-mac/deps-x86_64
           key: mac-deps-${{ hashFiles('mac-kitapliklar.sh') }}
+          # (else the newest earlier ones: what has not changed is not built again, see "once" in it)
+          restore-keys: mac-deps-
       - name: The libraries (arm64 and x86_64)
         run: bash paketle-mac.sh --only-libraries
       - name: Keep the libraries (even if a later step fails)
