@@ -273,10 +273,13 @@ cp "$WORK/selftest-key.pem" "$LIVE/receiver-key.pem" 2>/dev/null
 ) &
 live_pid=$!
 sleep 4
-dns-sd -B _airplay._tcp local. >"$LIVE/browse.txt" 2>&1 &
+# (through script: dns-sd's output to a file is buffered and would be lost when it is stopped)
+script -q "$LIVE/browse.txt" dns-sd -B _airplay._tcp local. >/dev/null 2>&1 &
 browse_pid=$!
 sleep 3
 kill $browse_pid 2>/dev/null
+pkill -f "dns-sd -B _airplay._tcp" 2>/dev/null
+sleep 1
 lsof -nP -iTCP:47000 -sTCP:LISTEN >"$LIVE/listen.txt" 2>&1
 wait $live_pid
 live=0
