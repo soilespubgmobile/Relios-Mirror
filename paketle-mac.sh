@@ -101,7 +101,7 @@ build_x264() {
 	(
 		cd "$B/x264"
 		./configure --prefix="$P" --host="$host" --enable-static --enable-pic --disable-cli --disable-opencl \
-			--extra-cflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" "${asflags[@]}" \
+			--extra-cflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" ${asflags[@]+"${asflags[@]}"} \
 			--extra-ldflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" >../x264.log 2>&1 ||
 			{ tail -30 ../x264.log; tail -30 config.log 2>/dev/null; exit 1; }
 		make -j"$JOBS" >>../x264.log 2>&1 || { tail -40 ../x264.log; exit 1; }
