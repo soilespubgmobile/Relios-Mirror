@@ -153,10 +153,10 @@ def main():
     seq = 0
     while not stop.is_set():
         now = time.monotonic() - start
-        wall = time.time_ns()
         wrote = False
         while sent_v <= now * fps:
             unit = units[sent_v % len(units)]
+            wall = time.time_ns()  # (each message's own: as the receiver stamps them when it passes them on)
             header = struct.pack('<QQQB3xi', int(now * 1e9), wall, wall, 1 if h265 else 0, unit.count(b'\x00\x00\x01'))
             message(5, header + unit)
             sent_v += 1
@@ -168,6 +168,7 @@ def main():
                 sent_a += 1  # (left out by the sender)
                 continue
             frame = frames[sent_a % len(frames)]
+            wall = time.time_ns()
             header = struct.pack('<QQQIHBB', int(now * 1e9), wall, wall, (sent_a * 1024) & 0xFFFFFFFF, seq & 0xFFFF, 4, 0)
             message(6, header + frame)
             sent_a += 1

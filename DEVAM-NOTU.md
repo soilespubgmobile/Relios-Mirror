@@ -4,35 +4,32 @@ Bu not, kablolu yansıtma üzerinde çalışan bir sonraki oturum içindir (insa
 `GELISTIRME.txt`'nin "bilinen sorunlar" bölümünde, 1.3.0 → 1.3.6 maddelerinde. Kod: `viewer/usbqt.c` (USB tarafı),
 `viewer/qtproto.c` (protokol), `viewer/usbdriver.c` (sürücü kurucusu).
 
-## Mac sürümü (1 Aralık 2026, `mac` dalı)
+## Mac sürümü (1–2 Aralık 2026; 1.4.0, 1.4.1)
 
-- Kullanıcının isteği: Relios Mirror'ın temel işlevi (ağ üzerinden yansıtma, pencere, ses, kayıt) Apple çipli Mac'te
-  (M4 Pro) "kapsamlı, sorunsuz" çalışsın. Sanal kamera: kendi kameramız Apple'ın ücretli geliştirici hesabı ister
-  (sistem uzantısı izni); kullanıcı OBS'in sanal kamerasını kullanmayı seçti (program notunda yazıyor).
-- Yapılanlar: `receiver/uxplay/lib/dnssd_bonjour.c` (macOS'ta Mac'in kendi Bonjour'u; gömülü mdnsd Mac'in host
-  adına cevap verirdi), Mac'te portlar TCP 47000/47100, UDP 46000/46001/47011 (macOS'un AirPlay Alıcısı 7000/5000'de);
-  `viewer/main.c`'de `__APPLE__` dalları (ayar klasörü ~/Library/Application Support/ReliosMirror, kayıtlar
-  ~/Movies/ReliosMirror, VideoToolbox çözme, h264_videotoolbox kayıt, macOS yazı tipleri, klasör aç/seç, alıcının
-  yolu Contents/MacOS'tan, Windows'a özel ayarlar gizli, `--selftest`); `paketle-mac.sh` (SDL2 2.32.10, SDL2_ttf 2.24.0,
-  FFmpeg 9.0.2 sabit commit'lerden; bütün kitaplıklar .app içinde; Homebrew gizlenince kendi sınaması + alıcının
-  Bonjour'da görünmesi ve 47000'i dinlemesi sınanır; ad hoc imza); workflow'da `build-macos` (macos-15) ve
-  `check-linux` (Windows dışı kod derlenir, selftest, tests/run_checks.sh).
-- Durum: `check-linux` ve Windows derlemesi geçti. `build-macos` GitHub'ın Apple çipli makine kapasitesi yüzünden
-  defalarca makine bulamadan iptal oldu ("not acquired by Runner"); macos-14 artık desteklenmiyor. Mac derlemesi
-  henüz hiç çalışmadı: ilk çalışmada hata çıkarsa düzeltilecek. Başarılı olunca kullanıcı M4 Pro'da dener; sonra
-  `main`'e alınır ve sürüm yükseltilir (1.4.0 önerisi).
-- 2 Aralık: Apple çipli makineler 8+ saat hiç boşalmadı; Intel makineler (macos-15-intel) hemen işi alıyor. Paketleme
-  değişti: her şey (SDL2, SDL2_ttf, FreeType, x264, FFmpeg, OpenSSL) arm64 ve x86_64 için ayrı ayrı statik derlenir,
-  iki program dosyası `lipo` ile evrensel olur (dylib yok, Homebrew'a çalışma anında bağımlılık yok), macOS 13+.
-  Intel makinede x86_64 yarısı gerçekten sınanır; arm64 yarısı aynı kaynak. Bağımlılıklar actions/cache'te.
-- Bilinmeyen: kullanıcının macOS sürümü (soruldu).
-- Depo gizli: Mac dakikaları ücretsiz kotadan 10 kat düşer; Mac işini yalnızca gerektiğinde çalıştırmak düşünülmeli.
+- Kullanıcının isteği: temel işlev (ağ üzerinden yansıtma, pencere, ses, kayıt) Apple çipli Mac'te (M4 Pro)
+  "kapsamlı, sorunsuz". Sanal kamera: kendi kameramız Apple'ın ücretli geliştirici hesabını ister; kullanıcı OBS'in
+  sanal kamerasını seçti (Pencere Yakalama + Sanal Kamerayı Başlat; programın notunda ve BENIOKU'da).
+- Kod: `receiver/uxplay/lib/dnssd_bonjour.c` (Mac'in kendi Bonjour'u; geri çağrıyla yanıtları okunur, reddedilen
+  ya da kaybolan kayıt 3 sn'de bir yenilenir, 8 sn yanıt yoksa "localnet waiting"), Mac portları TCP 47000/47100,
+  UDP 46000/46001/47011; `viewer/main.c`'de `__APPLE__` dalları. Paket: `paketle-mac.sh` + `mac-kitapliklar.sh`
+  (her şey iki işlemci için statik, `lipo` ile evrensel, macOS 13+, ad hoc imza; SDL'e tam ekran beklemesi yaması).
+- Sınama: `tests/mac_checks.sh` (GitHub'da test-macos), `tests/app_checks.sh` + `tests/fake_receiver.py` (Linux'ta
+  check-linux). GitHub'ın Apple çipli makineleri bu depoya hiç verilmedi ("not acquired"); Intel macOS 15 ve 26'da
+  sınanır, arm64 yarısında aynı kodlayıcı/çözücülerin olduğu paketlemede denetlenir.
+- macOS 15+ **yerel ağ izni**: uygulamanın içindeki alıcının Bonjour kaydı izin ister; uyarı gelir, "İzin Ver"
+  denmeli. Pencere bunu sarı yazıyla söyler; log'da `macOS asks for local network access` / `has not allowed`.
+  GitHub Mac'lerinde yanıtlayan olmadığı için dağıtılan uygulamanın duyurusu orada "warn" geçer.
+- Sanal makineye özgü (gerçek Mac'te beklenmez): Apple'ın donanım kodlayıcısı ve H.264 çözücüsü yok (işlemciye
+  geçiş sınanmış olur); macOS 26 sanal makinesinde tam ekran animasyonu hiç bitmiyor (SDL yaması: en çok 2–8 sn).
+- Sınanamayanlar: gerçek iPad, gerçek ağda Bonjour/IPv6, Gatekeeper ("Yine de Aç"), Apple çipte çalışma, donanım
+  kodlayıcısıyla kayıt. Kullanıcı M4 Pro'da deneyip `~/Library/Application Support/ReliosMirror/log.txt`
+  gönderecek; macOS sürümü soruldu, yanıt yok.
 
 ## Kısa durum
 
 - **Wi-Fi / ağ üzerinden yansıtma (AirPlay) çalışıyor.** Kablolu yansıtma gerçek cihazda hâlâ çalışmıyor.
-- Son sürüm **1.3.6** (main dalı; `usb-akis-duzeltme` dalı main'in aynısı). Her push'ta GitHub Actions Windows
-  exe'sini derler ve `viewer/version.h`'deki sürümün taslak (Draft) release'ini yeniler.
+- Son sürüm **1.4.1** (main dalı; Windows + Mac). Her push'ta GitHub Actions Windows exe'sini ve Mac uygulamasını
+  derler ve `viewer/version.h`'deki sürümün taslak (Draft) release'ini yeniler.
 - Deneme ortamı: Windows 10 22H2 (19045), bir iPad (USB ürün kimliği 12ab; bazı durumlarda 12a8 görünüyor),
   Apple Aygıtları / Apple Mobile Device Service kurulu. Kullanıcının bilgisayar saati log'da yerel saatten 1 saat
   ileri görünüyor (önemli değil, karşılaştırırken dikkat).

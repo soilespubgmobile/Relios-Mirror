@@ -258,6 +258,7 @@ static struct {
 static struct {
 	SDL_mutex *mutex;
 	bool want, failed;
+	bool stopping; /* switched off: what was queued before goes on into the file, then it is closed (REC_CLOSE) */
 	AVFormatContext *oc;
 	AVCodecContext *enc;
 	AVStream *vst, *ast;
@@ -271,7 +272,8 @@ static struct {
 	uint32_t next_rtp; /* the sender's position (RTP time) of the sound expected next */
 	bool rtp_known;
 	int sound_moves; /* how often the sound's place was set by the clock or a pause (logged: the first few) */
-	int64_t sound_samples; /* written, and the sender's positions they came from: for the log at the end */
+	bool sound_ahead; /* sound is being left out: it got ahead of the picture (see rec_audio) */
+	int64_t sound_samples, sound_left_out; /* written / left out, and the sender's positions: the log at the end */
 	uint32_t rtp_first;
 	uint64_t sound_t_first, sound_t_last; /* (the clock when the first and the last came) */
 	char encoder[48];
@@ -836,8 +838,10 @@ static void rec_close_locked(void)
 		av_write_trailer(R.oc);
 		app_log("recording closed: %s", R.path);
 		if (R.audio_started)
-			app_log("recording: sound %.2f s written (it ends at %.2f s), the sender's %.2f s, came over %.2f s",
+			app_log("recording: sound %.2f s written (it ends at %.2f s), %.2f s left out, the sender's %.2f s, "
+				"came over %.2f s",
 				(double)R.sound_samples / 44100.0, (double)(R.next_apts + R.abuf_n) / 44100.0,
+				(double)R.sound_left_out / 44100.0,
 				R.rtp_known ? (double)(uint32_t)(R.next_rtp - R.rtp_first) / 44100.0 : -1.0,
 				(double)(R.sound_t_last - R.sound_t_first) / 1e9);
 		const char *name = strrchr(R.path, PATH_SEP[0]);
@@ -1024,6 +1028,8 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 	R.rtp_known = false;
 	R.sound_moves = 0;
 	R.sound_samples = 0;
+	R.sound_left_out = 0;
+	R.sound_ahead = false;
 	app_log("recording started: %s (%dx%d, %s)", R.path, R.enc->width, R.enc->height, codec ? codec->name : "?");
 	return true;
 }
@@ -1031,11 +1037,13 @@ static bool rec_open_locked(const AVFrame *f, bool full, bool bt709, uint64_t t0
 static void rec_video(const AVFrame *f, bool full, bool bt709, uint64_t t)
 {
 	SDL_LockMutex(R.mutex);
-	if (R.want && !R.failed) {
+	if ((R.want || (R.stopping && R.oc)) && !R.failed) {
 		bool opened = false;
 		if (R.oc && (R.w != f->width || R.h != f->height))
 			rec_close_locked(); /* the iPad turned: a new file */
-		if (!R.oc) {
+		if (!R.oc && !R.want) {
+			/* (switched off meanwhile: no new file) */
+		} else if (!R.oc) {
 			if (!rec_open_locked(f, full, bt709, t)) {
 				rec_close_locked();
 				R.failed = true;
@@ -1106,6 +1114,25 @@ static void rec_audio(const float *samples, int frames, int rate, int channels, 
 			app_log("recording: the sound moves on %.2f s (%s; rtp %s)", (double)(R.next_apts - before) / 44100.0,
 				follows ? "the sender left it out" : "by the clock",
 				rtp < 0 ? "none" : !R.rtp_known ? "first" : "jumped");
+		/* Sound ahead of the clock: more of it came than time passed (what had waited somewhere, at the sender or
+		 * on the way, came all at once; the picture, placed by when it came, lost that stretch). It is left out
+		 * here too, from 0.25 s ahead until it is back with the picture. */
+		int64_t ahead = R.next_apts - t;
+		if (R.audio_started && (R.sound_ahead ? ahead > 44100 / 50 : ahead > 44100 / 4)) {
+			if (!R.sound_ahead && R.sound_moves++ < 5)
+				app_log("recording: the sound is %.2f s ahead of the picture: left out until they are together",
+					(double)ahead / 44100.0);
+			R.sound_ahead = true;
+			R.sound_left_out += frames;
+			R.sound_t_last = now;
+			if (rtp >= 0) {
+				R.next_rtp = (uint32_t)rtp + (uint32_t)frames; /* (not a gap for the next one) */
+				R.rtp_known = true;
+			}
+			SDL_UnlockMutex(R.mutex);
+			return;
+		}
+		R.sound_ahead = false;
 		if (!R.audio_started) {
 			R.rtp_first = (uint32_t)rtp;
 			R.sound_t_first = now;
@@ -1152,19 +1179,6 @@ static void rec_audio(const float *samples, int frames, int rate, int channels, 
 	SDL_UnlockMutex(R.mutex);
 }
 
-static void rec_toggle(void)
-{
-	SDL_LockMutex(R.mutex);
-	if (R.want) {
-		R.want = false;
-		rec_close_locked();
-	} else {
-		R.want = true;
-	}
-	R.failed = false;
-	SDL_AtomicSet(&rec_on, R.want ? 1 : 0);
-	SDL_UnlockMutex(R.mutex);
-}
 
 /* Recording has a thread of its own: compressing must never hold back the picture and the sound that are shown
  * and played. The reading thread only hands over what it decoded (if the encoder cannot keep up, pictures are
@@ -1249,6 +1263,34 @@ static void rec_queue_close(void)
 	memset(&item, 0, sizeof(item));
 	item.kind = REC_CLOSE;
 	rec_push(&item);
+}
+
+static void rec_toggle(void)
+{
+	SDL_LockMutex(R.mutex);
+	if (R.want) {
+		/* (the file is closed by the recording thread, after what was queued until now: nothing that came before
+		 * the switch is lost, and the window does not wait for the encoder to finish) */
+		R.want = false;
+		R.stopping = true;
+	} else {
+		R.want = true;
+	}
+	R.failed = false;
+	SDL_AtomicSet(&rec_on, R.want ? 1 : 0);
+	SDL_UnlockMutex(R.mutex);
+	if (!SDL_AtomicGet(&rec_on)) {
+		struct rec_item item;
+		memset(&item, 0, sizeof(item));
+		item.kind = REC_CLOSE;
+		if (!rec_push(&item)) {
+			/* (the queue is full: closed here and now) */
+			SDL_LockMutex(R.mutex);
+			rec_close_locked();
+			R.stopping = false;
+			SDL_UnlockMutex(R.mutex);
+		}
+	}
 }
 
 /* ---- a screenshot: the newest picture as a PNG next to the recordings */
@@ -1517,6 +1559,7 @@ static int rec_thread(void *unused)
 		} else {
 			SDL_LockMutex(R.mutex);
 			rec_close_locked();
+			R.stopping = false;
 			SDL_UnlockMutex(R.mutex);
 			push_event(EV_STATE);
 		}
@@ -2646,6 +2689,7 @@ static const char *paired_names(int *count)
 static bool autostart_get(void);
 
 /* (asked while the settings are drawn: looked up every two seconds) */
+#ifdef _WIN32
 static bool camera_installed_cached(void)
 {
 	static Uint32 at;
@@ -2657,6 +2701,7 @@ static bool camera_installed_cached(void)
 	}
 	return value;
 }
+#endif
 
 /* ---- the interface: a bar at the bottom (shown while the mouse moves over the window, and while nothing is
  * mirrored) with the few things used all the time, and a settings panel for the rest */
@@ -3800,6 +3845,7 @@ static void reset_everything(void)
 	A.apply_at = 0;
 	SDL_LockMutex(R.mutex);
 	R.want = false;
+	R.stopping = false;
 	R.failed = false;
 	rec_close_locked();
 	SDL_AtomicSet(&rec_on, 0);

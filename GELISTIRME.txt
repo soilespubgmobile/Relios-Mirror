@@ -221,6 +221,23 @@ USB protokolü (cihaz gerekmez; Linux / WSL ya da MSYS2):
    ./qtproto_test tests/fixtures/qvh
    Sonunda "0 failure(s)" yazmalı. Cihazın isteklerine verilen yanıtları bayt bayt, görüntü ve sesin çıkışını
    ve bozuk girdiye dayanıklılığı sınar.
+Programın tamamı, iPad olmadan (Linux ya da Mac; ffmpeg/ffprobe gerekir):
+   bash tests/app_checks.sh <ReliosMirror> <relios-airplay-receiver> /tmp/app-checks
+   tests/fake_receiver.py gerçek alıcının yerine geçer ve bilinen bir resim ve ses gönderir; program --test
+   kipinde kendi betiğini oynar (kayıt, ekran görüntüsü, tam ekran, pencere boyutu, ses, ayarlar) ve kendiliğinden
+   kapanır. Dört koşu (H.264 yatay ve dikey, H.265; ekran kartı ve işlemci; MP4, MKV, MOV), sesin geç gelmesi ve
+   duraklaması (kayıtta ses görüntüyle bitmeli), yerel ağ izni mesajları; sonra gerçek alıcıyla: dinlemesi, Mac'te
+   Bonjour'da görünmesi ve Bonjour'un duyuruyu onaylaması. Kayıtlar ffprobe/ffmpeg ile okunur (codec, boyut, süre,
+   donma, çözme hatası). GitHub'da check-linux işi bunu AddressSanitizer + UBSan'lı derlemeyle çalıştırır.
+Mac (cihaz gerekmez; Mac'te):
+   bash tests/mac_checks.sh "dist-mac/Relios Mirror.app"
+   Uygulama (iki işlemci, yalnızca macOS'a bağlılık, imza, Info.plist, klasör penceresinin AppleScript'i),
+   --selftest, app_checks.sh (dağıtılan uygulamayla ve AddressSanitizer'lı derlemeyle), alıcının kendi sınamaları
+   47000'de. GitHub'da test-macos işi: Intel macOS 15 (geçmesi gereken), Intel macOS 26 ve Apple çipli macOS 26
+   (GitHub'ın Apple çipli makineleri bu depoya çoğu zaman verilmiyor). GitHub'ın Mac'lerinde dağıtılan uygulamanın
+   alıcısı Bonjour'a duyurulamaz: macOS yerel ağ izni sorar, yanıtlayan yoktur; bu "warn" olarak geçer (aynı kod
+   uygulama dışında, AddressSanitizer'lı derlemede, denetlenir). Sanal makinede Apple'ın donanım kodlayıcısı ve
+   H.264 çözücüsü yoktur: program işlemciye geçer (bu da sınanmış olur).
 Program (elle; her yeni sürümde):
    - ilk açılış ve yönetici onayı; kodla eşleştirme; kapatıp açınca kodsuz yeniden bağlanma
    - kayıt (ekran kartı / işlemci; MOV, MP4, MKV), ekran görüntüsü, ses, ses çıkışı seçimi
@@ -377,6 +394,18 @@ Program (elle; her yeni sürümde):
   sınama kaydı bile görünmüyor) orada denetlenemiyor. Mac'te yok: USB ile yansıtma, programın kendi sanal kamerası
   (Apple geliştirici hesabı ister; OBS'in sanal kamerası önerilir), Sıkı Koruma, Mac ile başlatma.
   Ayrıca: check-linux işi (Windows dışı kod derlenir, --selftest, tests/run_checks.sh quick).
+- 1.4.1: Mac için kapsamlı sınama (tests/app_checks.sh, tests/mac_checks.sh, tests/fake_receiver.py; bkz. 7) ve
+  bulduklarıyla: macOS 15+ yerel ağ izni: alıcı Bonjour'un yanıtlarını okur (dnssd_bonjour.c; önceden yanıt
+  beklenmiyordu); uyarı 8 sn yanıtlanmazsa ya da izin verilmezse pencerede sarı uyarı ve Sistem Ayarları yolu,
+  izin verilince 3 sn içinde kendiliğinden duyurulur. Güvenlik süzgeci aynı /64'teki küresel IPv6 adreslerini
+  yerel sayar (Mac'in Bonjour'u IPv6 adreslerini de duyurur; Windows'ta değişiklik yok). Kayıt: resim ve ses
+  alıcının onları aldığı ana göre yerleşir (program bir an meşgulken bekleyenler artık "hepsi şimdi geldi"
+  sayılmaz), geç gelen ses gönderenin RTP konumuna göre ardına yazılır, gönderenin atladığı ses boşluk kalır;
+  kayıt kuyruğu 512. Mac: görünmeyen pencere çizilmez (çizim her seferinde 1 sn'ye kadar bekletiyordu), klasör
+  seçme penceresi ayrı iş parçacığında ve önde açılır, SDL'in tam ekran (Space) beklemesi en çok 2000 tur
+  (mac-kitapliklar.sh'deki yama; bitmeyen bir animasyonda pencere 30 sn-2 dk donuyordu), USB ve hızlı şarj
+  ayarları okunmaz, alıcının boruları sonradan başlatılan programlara geçmez, iki işlemci yarısında aynı
+  kodlayıcı/çözücülerin olduğu paketlemede denetlenir.
 - USB sürücüsü kaldırılınca: sürücüyü Relios Mirror kurduysa (hizmetin anahtarındaki "ReliosMirror" değeri:
   1 hizmet, 2 libusb0.sys, 4 libusb0.dll) ve hiçbir cihaz ya da cihaz sınıfı libusb0'ı anmıyorsa hizmet ve
   yalnızca programın koyduğu dosyalar silinir (kullanımdaysa bir sonraki açılışta). Başka bir programın kurduğu
