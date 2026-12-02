@@ -16,6 +16,7 @@
 # seen through Bonjour). The other half is the same source code, built for the other processor.
 # The app is signed ad hoc (no Apple Developer account): macOS asks once before opening it (see BENIOKU.txt).
 set -euo pipefail
+# (macOS's own bash is 3.2: an empty array is "unbound" there under set -u, hence ${a[@]+"${a[@]}"} below)
 cd "$(dirname "$0")"
 ROOT=$PWD
 WORK=$ROOT/build-mac
@@ -115,7 +116,7 @@ build_ffmpeg() {
 	[ "$ARCH" != "$HOST_ARCH" ] && cross=(--enable-cross-compile)
 	(
 		cd "$B/ffmpeg"
-		"$WORK/src/FFmpeg/configure" --prefix="$P" --arch="$ARCH" --target-os=darwin "${cross[@]}" \
+		"$WORK/src/FFmpeg/configure" --prefix="$P" --arch="$ARCH" --target-os=darwin ${cross[@]+"${cross[@]}"} \
 			--cc="clang -arch $ARCH" --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
 			--extra-ldflags="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
 			--pkg-config=pkg-config --pkg-config-flags=--static \
