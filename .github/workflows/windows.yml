@@ -223,14 +223,25 @@ jobs:
           persist-credentials: false
       - name: Build tools (Homebrew)
         run: brew install ninja pkgconf nasm
-      - name: The libraries built before (same build script, same commits)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: The libraries built before (same mac-kitapliklar.sh)
+        id: libraries
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             build-mac/deps-arm64
             build-mac/deps-x86_64
-          key: mac-deps-${{ hashFiles('paketle-mac.sh') }}
-      - name: Build and pack
+          key: mac-deps-${{ hashFiles('mac-kitapliklar.sh') }}
+      - name: The libraries (arm64 and x86_64)
+        run: bash paketle-mac.sh --only-libraries
+      - name: Keep the libraries (even if a later step fails)
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            build-mac/deps-arm64
+            build-mac/deps-x86_64
+          key: mac-deps-${{ hashFiles('mac-kitapliklar.sh') }}
+      - name: Build, pack and check
         run: bash paketle-mac.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
