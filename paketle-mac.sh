@@ -148,11 +148,12 @@ cp "$WORK/selftest-key.pem" "$LIVE/receiver-key.pem" 2>/dev/null
 	{
 		printf 'name Relios Mirror Sinama\ndeviceid 02:11:22:33:44:55\nkeyfile receiver-key.pem\nsize 1920x1080@60\n'
 		printf 'h265 0\nallow_pairing 1\nvisible 1\nhide_connected 0\nstart\n'
-		sleep 10
+		sleep 20
 	} | "$APP/Contents/MacOS/relios-airplay-receiver" --serve >/dev/null 2>receiver.log
 ) &
 live_pid=$!
 sleep 4
+lsof -nP -iTCP:47000 -sTCP:LISTEN >"$LIVE/listen.txt" 2>&1
 # Bonjour, checked against a control: dns-sd's own registration of a test service. (Where Bonjour does not work
 # on the build machine at all, the control is not seen either: then only the port is checked.)
 dns-sd -R "Relios Kontrol" _airplay._tcp local. 49999 >/dev/null 2>&1 &
@@ -166,7 +167,6 @@ kill $browse_pid $control_pid 2>/dev/null
 pkill -f "dns-sd -B _airplay._tcp" 2>/dev/null
 pkill -f "dns-sd -R Relios Kontrol" 2>/dev/null
 sleep 1
-lsof -nP -iTCP:47000 -sTCP:LISTEN >"$LIVE/listen.txt" 2>&1
 wait $live_pid
 live=0
 echo "--- Bonjour, as dns-sd saw it"
